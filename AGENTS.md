@@ -8,12 +8,16 @@ universal macOS `.bundle` and a Windows `.dll`. MIT. Intended home
 `github.com/stoatworks-labs/pattern`; built and released 2026-09-24 as v0.1.0;
 v0.1.1 (2026-09-25) replaced the Detected tempo detector, which locked to half
 the tempo on programme material (see "The detected tempo, v0.1.1").
-**Never loaded into Resolume on macOS**. v0.2.0 (2026-10-11) added **Tempo Out**
+v0.2.0 (2026-10-11) added **Tempo Out**
 (issue #5) — the detected tempo pushed into Resolume's composition tempo over
 OSC, a confirmed / live / lost state for the detector, Default BPM / When Lost,
 and Hide Screen (see "Tempo Out"). v0.2.1 (issue #5 again, released
 2026-10-12) makes Tempo Out follow a change of music in seconds, as one message, and
-stops it from sending nothing (see "Tempo Out, v0.2.1").
+stops it from sending nothing (see "Tempo Out, v0.2.1"). **v0.2.2** adds five
+Arena-native presets (see "Arena-native presets") and the fixes under
+"Resolume's habits, found for v0.2.2" in the traps. On macOS Resolume has only
+driven it through its REST API (v0.2.2's presets, in Arena 7.29); v0.2.2 on
+Windows: WINDOWS_PENDING.
 
 `CLAUDE.md` is the command reference. This file is the *why*: the idea, every
 number in the harness and where its tolerance comes from, the negative
@@ -59,14 +63,30 @@ row as it enters it.
                               a glyph bit from the font texture; a palette entry.
     source/Render.*           the two textures (R8 font, RGBA8UI screen) and the
                               draw into the host's FBO. Three palettes.
+    source/GLState.h          HostGLState (v0.2.2): the host's GL state saved on
+                              entry to Renderer::InitGL, Clear and Draw and put
+                              back from the destructor; blend, depth, scissor,
+                              cull off and no unpack buffer meanwhile.
     source/Pattern.*          the plugin: parameters, the host's clock, beat info
-                              and sample rate, Advance / BuildScreen / LayoutFor,
-                              StepTempoSend, GetParameterDisplay.
+                              and sample rate, Advance / AdvanceUnlessRepeat /
+                              BuildScreen / LayoutFor, StepTempoSend,
+                              GetParameterDisplay.
+    source/ArenaPresets.*     the fleet kit's preset installer, vendored: writes
+                              Resolume's preset folder, once per process, only
+                              inside Arena or Avenue.
+    presets/arena.json        the five Arena presets, by hand (no Preset control);
+    presets/arena/            the XML the kit builds from it, committed, compiled
+                              in by cmake/ArenaPresets.cmake;
+    presets/arena-schema.json Arena's own names, ranges and choice values,
+                              harvested from a running Arena.
     source/OscSend.*          Tempo Out: the OSC message, one non-blocking UDP
                               socket to 127.0.0.1 (Winsock or BSD), and
                               TempoSender, the pure policy of when to send.
     source/Controls.h         parameter ids, 0..1 to engineering units.
-    source/{Clock,Diag,Font}  carried from graticule via needle.
+    source/{Clock,Diag,Font}  carried from graticule via needle. Since v0.2.2
+                              Clock keeps an offset from the frame its unit is
+                              voted (the switch is not a seek), and Diag makes
+                              its folder with mkdir(2), not a shell.
     tools/pntest/main.mm      the harness: the checks, --out, --pipe, --bench,
                               synthetic spectra, drum grooves rendered as audio
                               (Groove), a WAV reader with a 2048-point FFT,
@@ -82,9 +102,11 @@ row as it enters it.
 ## Every number in the harness
 
 The tracker checks open no GL context: they read `Tracker`'s published state
-through the plugin's own `Advance`, which is what `ProcessOpenGL` calls, and
-write the spectrum with `SetParamElementValue`, which is what a host calls.
-`--grid` is the one check that reads pixels.
+through the plugin's own `Advance` (since v0.2.2 `ProcessOpenGL` calls it through
+`AdvanceUnlessRepeat`, which `--redraw` and `--hostclock` drive), and write the
+spectrum with `SetParamElementValue`, which is what a host calls. `--grid` and,
+since v0.2.2, `--glstate` are the checks that read pixels; verify.sh's repeat-draws
+step compares whole `--pipe` takes.
 
 | Check | The number | Where it comes from |
 | --- | --- | --- |
@@ -104,6 +126,11 @@ write the spectrum with `SetParamElementValue`, which is what a host calls.
 | `--grid` glyphs | **0** of 576 (or 336, 192, 768) probed cell pixels differ from the font table, with 144 (or so) of them lit | Up to a dozen cells the layout says are wholly on the raster, on the cursor row, the row above it, the counter row, and then any row when those are cropped off; `litExpected > 0` so a run of blank cells cannot pass by having nothing to draw. Same +-1 as above. |
 | `--grid` Auto | scale = min( 1280 / 288, 720 / 200 ) = **3**; origin `( 1280 - 288 x 3 ) / 2`, an integer | Integer arithmetic on the CPU, read back through `LayoutFor`. |
 | `--grid` resize | 256 cells identical after 640x360 -> 320x180 mid-run | The pattern is CPU state; the screen texture is re-uploaded every frame. Cheap, and it records the property the addendum asks for. |
+| `--redraw` (v0.2.2) | **0** of 1,200 frames differ (house 124 and syncopated pluck 128, Detected, 60 fps, 4 and 8 channels) and **0** of 1,000 (house 124, Host tempo, 50 fps, 8 channels) between a plugin drawn once an instant and one drawn three times; the same notes written (354, 575, 639); a clock stopped for 30 draws hears a burst from the 21st draw (**1** note) | Exact equality of everything the picture is made from: every cell, the rows, the meters, the detected tempo. Two plugins fed the same rendered groove (20 s, through the FFT) on Resolume's ms clock from 499,000,000 ms, each draw as `ProcessOpenGL` makes it (SetTime, `TickClock`, `AdvanceUnlessRepeat`). The stopped clock is `kMaxRepeats` (8) in a row and then a counted draw. |
+| `--hostclock` (v0.2.2) | the unit measured as milliseconds; every frame's reading steps by one frame, the switch included (worst **2.0 ms** off 16.7; allowed 50); after 2.5 s **21** rows (+-1), pattern **0**, **0** jumps; a loop point 1 s back reads **1.000000** s; **0** false notes from loud noise at the start; a metronome's first tempo at **4.00 s**, 119.97, then 120.02 | SetTime in ms from 499,000,000, the unit NOT forced, the first 12 frames paced to the wall clock so the vote measures rather than is told. The 50 ms is the paced frames' sleep jitter, not the clock's. 3 s is the detector's envelope: a tempo before it is the ring filled by one frame. |
+| `--diag` (v0.2.2) | the process's first constructor **0.049 ms**, the worst of the next 50 0.023 ms (allowed 2); **0** folders made by 51 constructors; InitGL's `diag::init` makes a folder three levels deep through a path with a quote, and logs into it | The 2 ms bound is far under a shell's fork and exec (v0.2.1's `mkdir -p` was 3.5 ms at the first InitGL) and far above what building the parameter table costs. Must run on its own: the log opens once per process. |
+| `--glstate` (v0.2.2) | InitGL **succeeds** under a dirtied host state (its own line); **0** things not put back after InitGL and **0** over 90 draws, GL errors included; **0** bytes of the picture differ from the default state's, **0** pixels left undrawn; at 640x360 and 320x180, Hide Screen off and on | Exact: every captured item read back with `glGet*` against what was set, and the frame compared byte for byte. The dirtied state: draw and read framebuffers, viewport, blend, scissor box, cull with the host's winding, depth, colour mask, clear colour, program, VAO, textures on units 0, 1 and 3 with 3 active, an unpack buffer and unpack alignment, row length and skips. |
+| repeat draws (verify.sh, v0.2.2) | 900 frames at 560x200 with `--repeat 1` and `--repeat 3`: the same `shasum`, at `--host-bpm 124 --fps 50` with 8 channels and with Tempo Source Detected at 60 fps, `--audio house` | Byte equality through the real `ProcessOpenGL` and the shader. 560x200 holds the whole 8-channel screen at Scale 1 (546 x 200); see the traps. |
 | sweep | every control changes >= 1 subpixel at 640x360 and 320x180 | No tolerance; see the traps for the four contexts it needs. |
 | `--bench` | not asserted | No threshold is worth asserting on somebody else's GPU. |
 
@@ -131,6 +158,10 @@ write the spectrum with `SetParamElementValue`, which is what a host calls.
 | `--send` | v0.2.0's revival (`staleRevival`) | 124.2 sent at 33.00 s, as the sound comes back |
 | `--send` | v0.2.0's hysteresis (`lastSentOnly`) | Resolume stays at 100 after OSC Input goes on |
 | `--send` | the hand ignored (`ignoreHand`) | 120.4 sent over the operator's 126 |
+| `--redraw` (v0.2.2) | every draw steps the tracker, as up to v0.2.1 (`PatternPlugin::debugNoRepeatGuard`) | Detected at 60 fps: 739 of 1,200 frames differ, first at 4.00 s (the first tempo publication), notes 354 once and 353 three times; Host at 50 fps: 975 of 1,000, first at 0.50 s, notes 639 and 643 |
+| `--hostclock` (v0.2.2) | the reading steps across the two clocks on the frame the unit is voted, as up to v0.2.1 (`Clock::debugStepAcross`) | a step of 499,000.0 s; 4,324,688 rows after 2.5 s, pattern 67,573 (v0.2.1's code: 3 false notes in the first second) |
+| `--diag` (v0.2.2) | v0.2.1's `std::system( "mkdir -p '<folder>'" )`, run by the harness, not the plugin | the folder with a quote in its path is not made |
+| `--glstate` (v0.2.2) | the state left as the draw left it (`Renderer::debugLeakGLState`) | 12 things changed after InitGL, 1,530 over 90 draws (v0.2.1's code: InitGL failed under the dirtied state; 990 left changed over 90 draws, 689,305 bytes of the picture off) |
 
 None of the perturbations is reachable from a parameter.
 
@@ -173,6 +204,14 @@ Reverted with `git checkout -- source/Shaders.cpp` on a committed file, and
 - `--grid` also passes under `PNTEST_RENDERER=software` (Apple Software
   Renderer, forced through `kCGLRendererGenericFloatID`), which `verify.sh` runs
   since v0.1.1.
+- `--redraw`, `--hostclock` and `--diag` (v0.2.2): **yes, by construction** — no
+  GL context. `--redraw` asks only that two runs of the same arithmetic agree;
+  `--hostclock`'s 50 ms allowance is the paced frames' sleep, not a raster.
+- `--glstate` (v0.2.2): state restoration is API, not raster; the picture is
+  compared at 640x360 and 320x180, and `verify.sh` runs it on this Mac's GPU and
+  on the software renderer. The repeat-draws step runs only at 560x200, on the
+  GPU: it asks for byte equality between two takes of one renderer, which a
+  deterministic rasteriser's rounding cannot break.
 - What has NOT been proved: any of this on a GPU other than this Mac's, or on
   llvmpipe (the Windows Arena gate renders there, but measures controls, not
   the grid).
@@ -187,7 +226,67 @@ Reverted with `git checkout -- source/Shaders.cpp` on a committed file, and
 
 ## The traps
 
-Ordered by how much time they cost.
+Ordered by how much time they cost. The v0.2.2 ones are Resolume's habits: each
+was a real defect up to v0.2.1, and each has a check that fails on v0.2.1's code.
+
+**The switch onto the host's clock was a 499,000 s seek (v0.2.2).** `Clock`
+runs on the wall clock until four frames agree on the host's unit, then reads
+the host's time. On that frame the reading went from a fraction of a second to
+Resolume's raw ~499,000 s, and the tracker did what it does with a forward jump
+of more than a pattern: cleared it, put the cursor and POS/PAT wherever
+499,000 s divided by a row put them (4,324,688 rows in 2.5 s, pattern 67,573),
+snapped every onset floor to that one frame's flux (3 false notes from loud
+noise at the start, exactly what `--prime` forbids) and filled the tempo
+detector's ring with one frame's value. **The switch must carry an offset**:
+the reading carries on by that frame's own host step and keeps
+`raw * scale + mOffset` from then on, so the host's rate, loops and seeks still
+come through and nothing else does. No other check saw it, because every other
+check forces the unit and a forced clock never switches; `--hostclock` leaves
+the unit to the vote and paces its first 12 frames to the wall clock so the
+vote can measure.
+
+**Every draw stepped the tracker (v0.2.2).** Resolume draws each instant two or
+more times (preview, output, thumbnails) at one SetTime. The meters and floors
+are functions of time and did not care, but two things did: the repeat read no
+change since the draw before it and became the frame the onset detector's
+rising-edge test compared the next one with, so an attack the FFT's window
+smears over three 50 fps frames fired again, or early; and a tempo published on
+the first draw re-anchored the row clock on the second, a frame early, so notes
+landed a row away. `AdvanceUnlessRepeat` skips a host step under
+`kRepeatSeconds` (0.0005 s, in raw units until the unit is known: a repeat is
+exactly 0 in either), up to `kMaxRepeats` (8) in a row; more is a stopped
+clock and that draw counts.
+
+**One-frame synthetic bursts at 60 fps cannot show a repeat-draw defect
+(v0.2.2).** The re-fire needs a flux that stays up past the 50 ms refractory,
+and a burst that is there for one frame never does. It takes audio whose
+attacks the FFT spreads over several frames (`--audio house`, the release
+video's groove through the harness's FFT, or `--wav`), or Tempo Source
+Detected, where the early re-anchor shows. `--redraw` and verify.sh's
+repeat-draws step use both.
+
+**A small `--pipe` raster hides it (v0.2.2).** At 160x90 the eight-channel
+screen (546 x 200 at Scale 1) is cropped to a window that can miss the very
+notes in question, so the two takes can hash the same on broken code.
+verify.sh's repeat-draws step runs at 560x200, which holds the whole screen.
+
+**`Render` put the state back to zero, not to what was there, and inherited
+state that eats a draw (v0.2.2).** It left blending off, texture unit 0 active
+and units 0 and 1 empty, no program and no VAO, the host's framebuffer bound
+for reading too, the viewport at the output's size and the unpack alignment at
+4. And a host's scissor box clipped the picture, culling with the host's winding
+dropped the one triangle, and a host's pixel-unpack buffer or row length turned
+the font and screen uploads into reads from somebody else's buffer: under it
+**InitGL failed outright**. `HostGLState` (GLState.h) now wraps InitGL, Clear and
+Draw. **A GL-state check must report InitGL on its own line**: with InitGL
+failed, `Draw` returns before it touches anything, so "nothing left changed
+after 90 draws" passes on a plugin that never got going.
+
+**`mkdir -p` through `std::system()` (v0.2.2).** `diag::init` forked a shell on
+the host's GL thread at the first InitGL (3.5 ms), and a quote in the path (a
+home folder called o'brien) ended the shell's string, so the folder was never
+made and nothing was ever logged. mkdir(2), one level at a time. `--diag` times
+the process's FIRST constructor, so it must run on its own.
 
 **A single three-second reading scatters by half a BPM (v0.2.1).** The fast
 re-lock's first value decides whether a change is one message or two: the
@@ -311,8 +410,10 @@ STANDARD defaults (the counts here are `FF_TYPE_INTEGER`); an option's range
 reading back 0..1; `StoatworksAboutParams.h` after the SDK; the synthetic clock
 in the harness; integer hashing for the harness's jitter; the reserved GLSL
 words; the universal-arch latch; the scoped bindings clearing rather than
-restoring (this plugin binds by hand and puts things back); the 16-character
-name limit (`--names` passed first time; the longest here is 12).
+restoring (this plugin uses none of them: since v0.2.2 `HostGLState` saves what
+InitGL, Clear and Draw touch and restores the host's values, not zero; see the
+v0.2.2 trap above); the 16-character name limit (`--names` passed first time;
+the longest here is 12).
 
 ---
 
@@ -404,9 +505,23 @@ is reachable from a parameter, and `debugFractionalScale` is 0.0 on every
 frame the plugin renders; the shader's `uFrac` branch is the cost of a grid
 check that can fail.
 
-**No presets and no OpenFX port.** Neither is required for 0.1.0. The user
+**No presets and no OpenFX port in 0.1.0.** Neither is required for 0.1.0. The user
 guide (`docs/USER-GUIDE.md`) and the browser demo (`demo/`) were added at
-release.
+release. v0.2.2 adds five Arena-native presets in Resolume's own menu, but
+still no Preset control (see "Arena-native presets").
+
+**The repeat guard's numbers are the fleet's** (v0.2.2): `kRepeatSeconds`
+0.0005 and `kMaxRepeats` 8, as standards and its siblings have them. A repeat
+restates the time exactly, and a real frame moves it by far more than half a
+millisecond in either unit, so the guard needs no unit; eight covers Resolume's
+preview, output and thumbnails with room, and a ninth draw at one time is a
+host clock that has stopped while the audio plays on.
+
+**The presets keep the show's plumbing** (v0.2.2): Tempo Source and BPM (how
+the show is clocked), Bin Law and Bin Value (how Resolume's FFT is read, a fact
+about the host and not a look), Audio (routing), Scale (framing), and the whole
+Tempo Out group. Recalling a look must never start or stop a tempo send, or move
+the port it goes to.
 
 **Tempo Out's controls (issue #5)** — Send Tempo (off), OSC Port (integer,
 1024..65535, 7000), Default BPM (integer, 60..200 like the detector, 120 as the
@@ -527,6 +642,10 @@ Decisions made rather than asked:
 - **The kit's clock is the plugin's `SetTime`** in seconds; `Clock`'s unit
   measurement is not ported. Restart goes backwards, a loop point, as the
   plugin treats it.
+- **v0.2.2's clock changes are not ported.** The page declares seconds, so it
+  has no unit vote and no switch for `Clock`'s offset to cover; and the repeat
+  guard (`AdvanceUnlessRepeat`) is not in `demo/plugin.js`. Nor are the Arena
+  presets: they are Resolume's menu, not a control, and the page keeps its own.
 
 ## What is genuinely verified, and what is assumed
 
@@ -563,6 +682,29 @@ names. The demo port's confirmation logic was run against the C++ on a
 metronome / silence / tempo-change script (40 s, 60 fps): identical to six
 decimals every second — a scratch driver, not in verify.sh.
 
+**v0.2.2, 2026-11-29** (branch `claude/arena-presets`, not released),
+`tools/verify.sh` all green against a fresh universal build, the oxbow step
+and the "Arena presets" step included, ending "all checks passed":
+
+- **Repeat draws.** `--redraw`: 0 of 1,200 and 0 of 1,000 frames differ drawn
+  three times an instant (v0.2.1's way: 739 and 975). The repeat-draws step: 900
+  frames at 560x200, `--repeat 3` byte for byte `--repeat 1`, at the host's 124
+  BPM at 50 fps with 8 channels and under Detected at 60 fps.
+- **The clock as Resolume drives it.** `--hostclock`: worst step 2.0 ms off a
+  frame, the switch included (v0.2.1: 499,000 s); 21 rows in 2.5 s (v0.2.1:
+  4,324,688); 0 false notes (v0.2.1: 3); the first tempo at 4.00 s.
+- **GL state.** `--glstate` on the GPU and on the software renderer, at 640x360
+  and 320x180, Hide Screen off and on: InitGL succeeds, 0 left changed, 0 bytes
+  of the picture different (v0.2.1's code: InitGL failed; 990 left changed over
+  90 draws and 689,305 bytes off).
+- **The log.** `--diag`: the first constructor 0.049 ms, no disk; the folder
+  made through a path with a quote (v0.2.1's shell: not made).
+- **Arena presets.** The compiled-in XML is what `presets/arena.json` says.
+- **In Arena 7.29 on macOS**, through its REST API: the plugin loaded, all five
+  presets are listed and each recalls exactly (`arena_presets.py check`), and
+  each was drawn there as a still (`arena_presets.py shots`). None was checked
+  moving, and none of the fixes above was watched in Arena.
+
 **The cost**, `pntest --bench`, fastest of five passes of 200 frames with the
 drum loop playing and other plugin builds loading this machine: **0.041 ms at
 1280x720, 0.054 at 1920x1080, 0.128 at 3840x2160** (0.2–0.8 % of a 60 fps
@@ -571,15 +713,20 @@ CPU; the screen texture is re-uploaded every frame (at most 92 x 41 cells).
 
 **Assumed, or not yet done:**
 
-- **Never loaded into Resolume on macOS.** No real audio has reached it in a
-  host. How the parameters present in the inspector there is untested. The
+- **In Resolume on macOS, only driven through REST.** v0.2.2's presets were
+  checked in Arena 7.29 (above); the repeat guard, the clock's switch,
+  `HostGLState` and the log folder are proven by the harness against what Arena
+  does, not watched in Arena. No real audio has reached it in a host. How the
+  parameters present in the inspector there is untested. The
   harness has run on this Mac's GPU and on CI's software renderer (green on
   the release commit). On Windows the fleet's Arena gate (plugin-bench,
   `arena/expect/pattern.json`) passed 9/9 in Resolume Arena 7.27.1 on
   llvmpipe: load, register, listed as a source, 23 controls matching, render,
   the five visual controls live (BPM inconclusive: three header digits on a
   still), clean log, Arena alive; the 12 audio-driven controls SKIP for want
-  of a sound device.
+  of a sound device. That was v0.1.0; the v0.2.1 code passed the same gate with
+  28 controls on 2026-10-12 (the README's Status has it). v0.2.2 on Windows:
+  WINDOWS_PENDING.
 - **The 64 bins.** Layout, value law and sample rate are the operator's
   switches and the host's `SetSampleRate`, not measurements. An hour in Arena
   with a signal generator would settle all three for the whole fleet.
@@ -834,6 +981,53 @@ confirms, at the detector's metrical level — the breakbeat and the off-beat
 bass at 80..90 would set Resolume to half or double. And a music clip on BPM
 Sync transport hears every tempo Tempo Out sets; the guide says to keep music
 on Timeline.
+
+---
+
+## Arena-native presets (v0.2.2)
+
+Five presets in Resolume's own preset menu, written by the fleet kit
+(`~/Projects/infrastructure/stoatworks-backend/resolume-presets/`) into
+`Documents/Resolume Arena/Presets/Sources/SW Pattern/`: Green Phosphor 8 (green,
+8 channels, 25 rows visible, VU on, effects column off), Blue Half-Time (blue, 4
+channels, 32 rows at Speed 12 so a row is an eighth, 31 visible), Full Pattern
+(grey, 8 channels, 33 visible, VU off, Keep Notes on, Sensitivity 0.65), Swung
+Groove (the defaults with Swing 0.667, each odd row a third of a row late) and
+Sparse Hits (blue, 4 channels, 32 rows at Speed 12, effects off, Sensitivity
+0.25, Band Split 0.2). Every one sets the same twelve controls: Theme, Channels,
+Rows, Rows Visible, Show VU, Show Effects, Speed, Swing, Keep Notes, Sensitivity,
+Band Split and Fold Octaves (on in all five). Ledger keyed `PN01`.
+
+- **There is no Preset control, so every preset is Arena-only and
+  `presets/arena.json` is written by hand.** Edit it, then run
+  `python3 ~/Projects/infrastructure/stoatworks-backend/resolume-presets/arena_presets.py build <worktree>`,
+  which writes `presets/arena/**.xml`. `cmake/ArenaPresets.cmake`
+  (`arena_presets_embed(pattern_core … PN01)`) compiles that in, so commit both:
+  the build needs nothing but CMake. verify.sh's "Arena presets" step runs the
+  kit's `build . --check` and fails if the XML is stale; it is skipped loudly
+  when the kit is missing (`ARENA_PRESETS_KIT` overrides the path).
+- **Choices are written by option NAME** ("Green", "8", "32"), looked up in
+  `presets/arena-schema.json`'s stored values, never by position.
+- **`keep` (no preset touches them):** Tempo Source, BPM, Bin Law, Bin Value,
+  Audio, Scale, Send Tempo, OSC Port, Default BPM, When Lost, Hide Screen (see
+  "Decisions taken without asking"). A source's preset is a `VideoSource` and
+  carries no Opacity. The About block is text and buttons: never carried.
+- **Against a running Arena:** `arena_presets.py harvest <worktree>` re-reads the
+  control list into `presets/arena-schema.json` (redo it when a control
+  changes); `check` and `shots` need Arena restarted on the new build, because
+  it reads the preset folder once, at startup.
+- **The install:** the constructor calls `installBundled` once per process, only
+  inside Arena or Avenue. It replaces only a preset it wrote and the user hasn't
+  edited, and never deletes one, so a renamed or dropped preset stays on users'
+  disks: keep the names stable. `STOATWORKS_ARENA_PRESETS=off` stops it. Its
+  logger, `presetLog`, calls `diag::init` itself, because in Resolume the first
+  constructor comes before InitGL has opened the log. `source/ArenaPresets.{h,cpp}`
+  and `cmake/ArenaPresets.cmake` are vendored by the kit's `sync.sh`: fix the
+  master, never here.
+- Names are file names: Arena drops commas from a listed name, and the kit's
+  `build` refuses one.
+- In Arena 7.29 on macOS all five were listed, recalled exactly and drawn as
+  stills, never watched moving.
 
 ---
 

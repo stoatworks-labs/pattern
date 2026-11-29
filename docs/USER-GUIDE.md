@@ -17,37 +17,49 @@ furiously in hex, without anyone having to.
 than captured from Resolume. Each channel column reads note, sample number and effect; the
 blue row is the cursor.*
 
-> **Before you rely on this:** it's at **v0.2.1**, and still early days. The tracker is
+> **Before you rely on this:** this is **v0.2.2**, and still early days. The tracker is
 > measured rather than taken on trust, by a harness that drives the real plugin class, and
-> twelve of its thirteen check groups don't open a GL context at all. They show that:
+> fifteen of its seventeen check groups don't open a GL context at all. They show that:
 >
 > - the row cursor sits on floor(t / T) mod 64 on every one of 36,000 frames of a ten-minute
 >   run at 60 fps (and 30,000 at 50, 18,000 at 30) from a host clock at 499,000,000 ms, with
 >   swing and across a tempo change;
+> - on the clock as Resolume drives it, with the plugin working out for itself that the host
+>   counts in milliseconds, the cursor starts at row 0 where the clip starts and never jumps;
 > - a burst in band k writes one note, in channel k, on the row that's current at that frame,
 >   at four and eight channels under both bin laws;
 > - loud audio already playing when the clip starts writes no false note in its first second;
+> - each moment drawn three times, as Resolume draws it for its preview, output and
+>   thumbnails, leaves the pattern exactly where one draw does, on every frame of 20 s of a
+>   drum groove;
 > - all 64 bins give the predicted note or `---` under Linear and Log, folded and unfolded;
 > - the next pass clears, keeps and overwrites precisely the rows it should;
 > - a metronome is detected within 1 BPM by 4.00 s at four frame rates, and so are 45 drum
 >   grooves rendered as audio from 80 to 170 BPM, at the right metrical level;
 > - at 640 × 360 and 320 × 180, at Scale 1 to 4 and Auto, every scaled block is one colour
->   and every probed glyph matches the font table bit for bit.
+>   and every probed glyph matches the font table bit for bit;
+> - under a drawing state Resolume might leave set (a scissor box, culling, blending, a
+>   pixel-upload buffer and more), the plugin starts, draws the same picture byte for byte,
+>   and hands that state back as it found it.
 >
-> Eight faults put in on purpose are shown to make those checks fail (one of them is v0.1.0's
-> own tempo detector), and a one-character change to the shipped shader fails 36 assertions.
-> All 20 controls that draw are shown to change the picture (Send Tempo and OSC Port, which
-> only send, are checked against a socket the harness owns).
+> Twelve faults put in on purpose are shown to make those checks fail (one of them is v0.1.0's
+> own tempo detector, and four are v0.2.1's own ways with the clock, repeated draws, drawing
+> state and the log folder), and a one-character change to the shipped shader fails 36
+> assertions. All 20 controls that draw are shown to change the picture (Send Tempo and OSC
+> Port, which only send, are checked against a socket the harness owns).
 >
-> It has **never been loaded into Resolume on macOS**, and **no real audio has reached it in a
-> host of mine**: the one host I've run it in there is the fleet's own test host, `oxbow`. On Windows, a
+> **On macOS, Resolume has only driven v0.2.2 through Arena's REST API**: it loads in Arena
+> 7.29, and its five presets are listed, each recalls exactly, and each was drawn there as a
+> still, never watched moving. **No real audio has reached it in a host of mine**, and the
+> fleet's own test host, `oxbow`, is the only other host it has run in on macOS. On Windows, a
 > build of the v0.2.1 code loads, registers as a source and renders in Resolume Arena 7.27.1,
 > with all 28 host controls matching what the plugin declares (2026-10-12; v0.1.0 passed the
 > same with 23). That was on software rendering (win-lab, Mesa llvmpipe, no GPU), so it says
 > nothing about a GPU. That box has no sound device, so its 12 audio-driven controls weren't
 > exercised there. Of the other nine, eight moved the picture, the Manual BPM among them (it
 > changes three digits in the header, which v0.1.0's run couldn't show), and When Lost was
-> inconclusive on the gate's still picture. Try it on a spare layer before you put it in a show.
+> inconclusive on the gate's still picture. v0.2.2 on Windows: WINDOWS_PENDING. Try it on a
+> spare layer before you put it in a show.
 >
 > **Tempo Out is new in v0.2.0 and unverified in a host.** What it sends was measured
 > against Resolume Arena 7.27.1 by sending the same message from outside the plugin. On my
@@ -251,13 +263,31 @@ A host time that goes backwards is treated as a loop point: the phase is carried
 time passes, so a looping clip keeps its cursor moving rather than snapping to row 0. A jump
 forward of more than a whole pattern clears it.
 
+For the first few frames after it loads, the plugin runs on its own steady clock while it works
+out whether the host counts time in seconds or milliseconds, then it switches to the host's. From
+v0.2.2 that switch moves the clock on by exactly one of the host's frames, so the cursor starts
+at row 0 when the clip starts and POS and PAT at 00. Up to v0.2.1 the switch was read as a jump
+of half a million seconds (Resolume's clock runs that high): a moment after the clip began, the
+cursor and the counters landed on a random row and pattern, and the onset detector was thrown
+off its priming (see The listening, exactly).
+
+Resolume draws each moment more than once, for its preview, its output and its thumbnails, at
+the same time. From v0.2.2 only the first draw of a moment moves the tracker; the others show
+the pattern as it stands. More than eight draws in a row at one time is a clock that has
+stopped, and the next draw counts again. Up to v0.2.1 every draw stepped the tracker, so a note
+could fire twice, or a row early, depending on how often Resolume drew the clip, and the
+preview and the output could disagree.
+
 ---
 
 ## The listening, exactly
 
 Frame one primes the detector: the previous spectrum is set to the current one and each band's
 floor is seeded at an eighth of its level, so a clip that triggers on top of loud audio writes
-nothing false in its first second and still hears a real onset a moment later. From then on
+nothing false in its first second and still hears a real onset a moment later. From v0.2.2 that
+holds in Resolume too: up to v0.2.1 the jump when the plugin switched onto Resolume's clock (see
+The clock, exactly) snapped every band's floor to that one frame, and loud audio could then
+write false notes. After frame one
 each band's **flux** is the sum over its bins of the rise in magnitude since the last frame;
 an onset is a flux that is rising, over a 50 ms refractory period, and above the band's floor
 (a one-second running mean of its flux) times the Sensitivity ratio. The volume is
@@ -465,6 +495,45 @@ or bypassed, hasn't been checked, and a clip that doesn't run sends nothing.
 
 ---
 
+## Presets in Resolume's preset menu
+
+From v0.2.2, Resolume's own preset menu, the dropdown at the top of the source's panel, has five
+presets for SW Pattern. Pattern has no Preset control of its own, so all five are Arena-only.
+Each sets the look and the tracker's feel: **Theme**, **Channels**, **Rows**, **Rows Visible**,
+**Show VU**, **Show Effects**, **Speed**, **Swing**, **Keep Notes**, **Sensitivity**, **Band
+Split** and **Fold Octaves** (on in all five). Whatever a preset isn't about is at its default,
+so only Swung Groove swings and only Full Pattern keeps its notes.
+
+- **Green Phosphor 8**: green, eight channels, 25 rows visible, VU bars on and the effects column
+  off, so each channel is note and sample only and eight fit at a larger Scale.
+- **Blue Half-Time**: blue, four channels, a 32-row pattern at Speed 12. A row is then an eighth
+  note rather than a sixteenth, so the cursor crawls at half the rate and a pass is still four
+  bars. 31 of the 32 rows are on screen.
+- **Full Pattern**: grey, eight channels, 33 rows visible (the most there can be), no VU bars,
+  Keep Notes on and Sensitivity 0.65, a threshold of about 3.1 against the default's 4.2, so
+  it's easier to trigger. The pattern fills to solid over a few passes and stays that way.
+- **Swung Groove**: the defaults with Swing 0.667: each odd row starts a third of a row late, so
+  pairs of rows play long-short.
+- **Sparse Hits**: blue, four channels, 32 rows at Speed 12, no effects column. Sensitivity 0.25
+  is a threshold of about 7.1, so only strong onsets write, and Band Split 0.2 moves the
+  boundaries between channels up from the low end, so the lower channels take wider bands.
+
+`presets/arena.json`, in the source, has the exact names and values; the Clock, Listening and
+Display sections above say what each value does.
+
+There's nothing to install. The first time Arena or Avenue loads Pattern, it writes them into
+`Documents/Resolume Arena/Presets/Sources/SW Pattern/` (Avenue's own folders in Avenue) before
+Resolume reads that folder, so they're there on the first launch. Loaded anywhere but Resolume, it
+writes nothing. They leave alone how the show is clocked (**Tempo Source** and **BPM**), how
+Resolume's spectrum is read (**Bin Law** and **Bin Value**), the **Audio** routing, **Scale**
+(that's your framing) and the whole Tempo Out group (**Send Tempo**, **OSC Port**, **Default
+BPM**, **When Lost** and **Hide Screen**). Pattern only replaces a preset it wrote and you
+haven't changed: edit one and yours stays, delete one and it stays gone. Delete the whole
+`SW Pattern` folder to get them all back, or set the environment variable
+`STOATWORKS_ARENA_PRESETS=off` to stop it writing anything.
+
+---
+
 ## Performance
 
 Measured by the offline harness on an Apple M4 Max, fastest of five passes of 200 frames with
@@ -515,6 +584,22 @@ many rows visible. Fewer rows, four channels, or Show Effects off make it fit la
 **SW Pattern isn't under Sources.** Check the folder under Installing, and that Resolume was
 restarted.
 
+**The cursor jumps to a random row a moment after the clip starts, and POS and PAT with it.** From
+v0.2.2 it shouldn't: the cursor starts at row 0 and stays on the beat. Up to v0.2.1 the plugin's
+switch onto Resolume's clock read as a jump of half a million seconds (see The clock, exactly).
+If you still see it, it's a bug worth reporting, with the host and version.
+
+**The preview and the output show different notes.** From v0.2.2 they shouldn't. Resolume draws the
+same moment again for the preview, the output and a thumbnail, and each of those used to step the
+tracker, so a note could double up or land a row early. If you still see it, report it.
+
+**The picture is clipped, empty or missing part of the screen, or the plugin won't start.** From
+v0.2.2 Resolume's own drawing state (a scissor box, face culling, a pixel-upload buffer) no longer
+reaches the plugin's picture, and the plugin gives that state back as it found it. Up to v0.2.1 any
+of those could clip the frame or stop the plugin starting at all, and the plugin left blending off
+and the textures, shader and viewport changed for whatever Resolume drew next. If you still see
+it, report it with the log.
+
 **Resolume's tempo doesn't follow.** Read the row under the header (Hide Screen off) or the
 log. `NOT TAKEN`: Resolume's OSC input is off (Preferences → OSC → OSC Input) or on another port
 than OSC Port. `HOLD`: there is no confirmed tempo for what is playing; give a steady beat six
@@ -544,14 +629,19 @@ Windows  %LOCALAPPDATA%\pattern\logs\pattern.YYYY-MM-DD.log
 It records the build, the GL driver, what unit the host's clock turned out to be, whether any
 audio reached the layer, which tempo the clock is following (and whether the detected one is
 live, lost or not settled), and, once Send Tempo has been on, every change in what Tempo Out is
-doing: what it sent, whether Resolume took it, and if not, the likely reason.
+doing: what it sent, whether Resolume took it, and if not, the likely reason. From v0.2.2 the
+folder is made even when your home folder's name has an apostrophe in it (before, it silently
+wasn't, and nothing was logged), and making it no longer starts a shell inside Resolume.
 
 ---
 
 ## Known limits
 
-- **Never loaded into Resolume on macOS**, and no real audio has reached it in a host of mine. How
-  Resolume lays out its 64 bins, whether they're magnitudes or powers, and what sample rate
+- **In Resolume, only driven through Arena's REST API.** On macOS, v0.2.2 loads in Arena 7.29
+  and its five presets are listed, recalled exactly and drawn as stills; nobody has watched it
+  moving in Arena's window, and how its controls read in the inspector is untested. The v0.2.2
+  fixes are proven by the harness, not in Resolume. v0.2.2 on Windows: WINDOWS_PENDING.
+- **No real audio has reached it in a host of mine.** How Resolume lays out its 64 bins, whether they're magnitudes or powers, and what sample rate
   stands behind them are assumptions with switches (Bin Law, Bin Value) and the host's own
   sample-rate call, 44.1 kHz when it never comes. The onset thresholds were set on synthetic
   spectra and a synthesised track through the harness's own FFT, whose normalisation isn't
@@ -575,7 +665,7 @@ doing: what it sent, whether Resolume took it, and if not, the likely reason.
   the macOS build contains an Intel slice.
 - **I've never run Tempo Out against a Resolume**; one user has (see Tempo Out, "Before you
   rely on it").
-- **No presets** and no OpenFX version.
+- **No Preset control**: the five presets are only in Resolume's own menu. No OpenFX version.
 - **There's a browser demo** at [pattern-demo.stoatworks-labs.com](https://pattern-demo.stoatworks-labs.com).
   It's a port to a web page rather than the plugin: the shader runs in WebGL2 and the tracker, the
   screen builder and the band arithmetic are rewritten in JavaScript, fed a spectrum the page

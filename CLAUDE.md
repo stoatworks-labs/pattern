@@ -6,7 +6,9 @@ universal `.bundle` (macOS) + Windows `.dll`. MIT. Released as v0.1.0 on
 2026-09-24, v0.1.1 on 2026-09-25 (the Detected tempo's octave fix) v0.2.0 on
 2026-10-11 (**Tempo Out**: the detected tempo sent to Resolume's composition tempo
 over OSC, and Hide Screen) and v0.2.1 on 2026-10-12 (Tempo Out follows a change in
-seconds, as one message); never loaded into Resolume on macOS.
+seconds, as one message). v0.2.2 next: five Arena-native presets, the repeat-draw guard,
+the clock's switch onto the host's without a seek, `HostGLState`, and a log folder made
+without a shell. In Resolume on macOS only driven through REST (v0.2.2 in Arena 7.29).
 
 Read `AGENTS.md` before touching the row clock, the onset detector, the band
 split, or any tolerance in the harness.
@@ -25,9 +27,12 @@ split, or any tolerance in the harness.
   Magnitude, 1 Power; Theme 0 Grey, 1 Blue, 2 Green; When Lost 0 Hold,
   1 Default). **Never `--set "Send Tempo=1"` without `--set "OSC Port=N"`**:
   the render would send to 7000, and a Resolume on this machine takes it.
-- Feed it audio: `--audio beats|metronome|tone:N|noise|sweep|silence`
-  (`--audio-bpm N`, `--audio-until S`), `--wav track.wav`, `--spectrum bins.txt`;
+- Feed it audio: `--audio beats|metronome|tone:N|noise|sweep|silence|house`
+  (`--audio-bpm N`, `--audio-until S`; `house` is the release video's groove rendered as
+  audio, through the FFT like a `--wav`), `--wav track.wav`, `--spectrum bins.txt`;
   the host's tempo: `--host-bpm N`
+- Draw like Resolume: `--repeat N` (`--out`, `--pipe`) draws each instant N times at one
+  host time; the frame is the last draw's
 - Frames for video: `./build/pntest --pipe --size 1920x1080 --fps 60 --wav track.wav --host-bpm 124 --script cues.txt | ffmpeg -f rawvideo -pix_fmt rgba -s 1920x1080 -r 60 -i - out.mov`
   — a cue script is `frame  Parameter Name  value`; `Host BPM` and `Bin 0`..`Bin 63`
   are accepted there too. A reader that hangs up gets exit 1 (SIGPIPE is
@@ -35,7 +40,9 @@ split, or any tolerance in the harness.
 - List parameters: `./build/pntest --list`
 
 ## Verify
-- Everything: `tools/verify.sh` (fresh universal build + every check + two sweeps, ~1 min; bash, not zsh)
+- Everything: `tools/verify.sh` (fresh universal build + every check + `--glstate` on the
+  hardware and software renderers + the repeat-draws step + two sweeps + oxbow + the Arena
+  presets step; bash, not zsh). It ends "all checks passed"
 - **The tracker, with no GL context at all:**
   - `./build/pntest --timing` — the cursor on floor( t / T ) mod Rows, every frame of ten minutes, host clock at 499 million ms
   - `./build/pntest --onset` — a burst in band k writes one note in channel k on the current row, nowhere else
@@ -66,12 +73,61 @@ split, or any tolerance in the harness.
   - `./build/pntest --names` — no name over 16 characters, none duplicated (as written or as
     Resolume addresses it), and GetParameterDisplay answers every id with no host
   - `./build/pntest --font` — the glyph table
-- The one check that reads pixels: `./build/pntest --grid` (640x360 and 320x180, Scale 1–4 and Auto);
-  `PNTEST_RENDERER=software` forces Apple's software renderer, which verify.sh also runs
+  - `./build/pntest --redraw` — every instant drawn three times at one SetTime (Resolume's preview,
+    output, thumbnails) leaves every cell, row, meter and tempo where one draw does: house 124 and
+    the pluck 128 under Detected at 60 fps, house 124 on the host's tempo at 50 fps with 8 channels,
+    0 of 1,200 / 1,000 frames differ; more than 8 draws in a row is a stopped clock and counts.
+    Negative control `debugNoRepeatGuard` (739 of 1,200 and 975 of 1,000 differ)
+  - `./build/pntest --hostclock` — SetTime in ms from 499,000,000, the unit NOT forced, the first
+    12 frames paced in real time: no step across the two clocks (worst 2.0 ms off 16.7), 21 rows
+    and pattern 0 after 2.5 s, a loop point reads 1 s back, no false note from loud noise at the
+    start, the first tempo at 4.00 s. Negative control `Clock::debugStepAcross` (a 499,000 s step,
+    4,324,688 rows)
+  - `./build/pntest --diag` — the process's first constructor under 2 ms (0.049) and no disk; the
+    log folder made at InitGL by mkdir(2), three levels deep, through a path with a quote. Negative
+    control: v0.2.1's shell `mkdir -p` must not make it. Run it on its own: the log opens once per
+    process
+  - `--redraw`, `--hostclock`, `--diag` and `--glstate` are ctest entries too
+- The checks that read pixels: `./build/pntest --grid` (640x360 and 320x180, Scale 1–4 and Auto)
+  and `./build/pntest --glstate` (a dirtied host state before InitGL and every draw, 90 frames at
+  640x360 and 320x180, Hide Screen on and off: InitGL succeeds, reported on its own line; nothing
+  left changed; the picture the clean state's byte for byte; negative control
+  `Renderer::debugLeakGLState`). `PNTEST_RENDERER=software` forces Apple's software renderer,
+  which verify.sh runs for both
+- Repeat draws through the real ProcessOpenGL (verify.sh): `--pipe --size 560x200 --frames 900
+  --audio house` with `--repeat 1` and `--repeat 3`, shasum equal, once at `--host-bpm 124 --fps 50
+  --set "Channels=1"` and once at `--set "Tempo Source=1"` (60 fps). **560x200, never a small
+  raster**: 160x90 crops the 8-channel screen and hides the difference
+- The Arena presets are current: verify.sh's "Arena presets" step runs the kit's
+  `arena_presets.py build . --check` (kit path overridable with `ARENA_PRESETS_KIT`; skipped
+  loudly without the backend checkout)
 - Cost: `./build/pntest --bench`
 - No dead controls: `python3 tools/sweep.py` (`--size WxH`, `--jobs N`, `--binary PATH`)
 
 Every check carries its negative control and asserts that it fails.
+
+## Arena presets
+- SW Pattern (`presets/arena/Sources/SW Pattern/`) has five, all Arena-only (there is no
+  Preset control): Green Phosphor 8, Blue Half-Time, Full Pattern, Swung Groove, Sparse
+  Hits. Each sets the same twelve: Theme, Channels, Rows, Rows Visible, Show VU, Show
+  Effects, Speed, Swing, Keep Notes, Sensitivity, Band Split, Fold Octaves. Ledger `PN01`
+  (`arena_presets_embed(pattern_core … PN01)`).
+- **`presets/arena.json` is hand-written.** Edit it, then
+  `python3 ~/Projects/infrastructure/stoatworks-backend/resolume-presets/arena_presets.py build <worktree>`
+  for `presets/arena/**.xml`, compiled in by `cmake/ArenaPresets.cmake`. Commit both: the
+  build only embeds the XML. Choices are by option NAME ("Green", "8", "32"), looked up in
+  `presets/arena-schema.json`.
+- `keep`: Tempo Source, BPM (the show's clock), Bin Law, Bin Value (how Resolume's FFT is
+  read), Audio, Scale, and the whole Tempo Out group (Send Tempo, OSC Port, Default BPM,
+  When Lost, Hide Screen). A source's preset carries no Opacity. The About block is never
+  carried.
+- `presets/arena-schema.json` is `arena_presets.py harvest <worktree>` against a running
+  Arena; redo it when a control changes. `check` and `shots` need Arena restarted on the new
+  build (it reads the preset folder once, at startup).
+- `source/ArenaPresets.{h,cpp}` and `cmake/ArenaPresets.cmake` are vendored by the kit's
+  `sync.sh`; edit the master. The constructor calls `installBundled`, which writes only
+  inside Arena/Avenue, once per process, and never deletes: keep preset names stable once
+  shipped. `STOATWORKS_ARENA_PRESETS=off` stops it.
 
 ## Notes
 - **The CPU decides everything; the shader draws a character screen.**
@@ -90,6 +146,26 @@ Every check carries its negative control and asserts that it fails.
 - **Frame one primes**: the previous spectrum is set to the current one and each
   band's floor is seeded at an eighth of its level. A zero or reversed host
   time advances nothing.
+- **The clock's switch onto the host's is not a seek** (Clock.h). The frame the unit is
+  voted, the reading changes from the wall clock (a fraction of a second) to Resolume's
+  ~499,000 s; read raw that is a forward jump the tracker clears, re-rows and re-primes on.
+  `mOffset` carries the reading on by that frame's own host step and is kept from then on.
+  A forced unit (every check but `--hostclock`) has no switch, so only `--hostclock` sees it.
+- **Repeat draws:** Resolume draws every instant 2+ times at one SetTime. `ProcessOpenGL`
+  calls `AdvanceUnlessRepeat`: a host step under `kRepeatSeconds` (0.0005; raw units until
+  the unit is known) advances nothing, for up to `kMaxRepeats` (8) in a row; more is a
+  stopped clock and counts. The effect only shows with attacks the FFT smears over frames
+  (`--audio house`, `--wav`) or under Detected; one-frame synthetic bursts at 60 fps hide it.
+- **`HostGLState` (`GLState.h`)** in `Renderer::InitGL`, `Clear` and `Draw`: the host's
+  framebuffers, viewport, clear colour, colour mask, blend/depth/scissor/cull, program, VAO,
+  units 0-1 and the active unit, unpack buffer and unpack store saved on entry and restored
+  from the destructor; blend, depth, scissor and cull off, colour writes on, no unpack buffer
+  and tight rows meanwhile. It restores the host's VALUES, not zero (v0.2.1 reset to zero).
+  **A host's unpack buffer made InitGL fail outright** (the font upload read from it), so
+  `--glstate` reports InitGL on its own line.
+- **`diag::init` makes the folder with mkdir(2)**, one level at a time, never a shell. The
+  constructor touches no disk; the one exception is the preset installer inside
+  Arena/Avenue, whose logger (`presetLog`) calls `diag::init` itself.
 - **The onset is spectral flux over a one-second mean**, on a rising frame, with
   a 50 ms refractory. The rising-edge term is what stops a held note re-firing;
   the negative control has to drop it AND the memory.
@@ -134,14 +210,19 @@ Every check carries its negative control and asserts that it fails.
   `static_assert` in `Pattern.cpp` holds the count.
 
 ## Not done yet
-- Never loaded into Resolume on macOS; no real audio has reached it in a host.
-  The harness has run on this Mac's GPU and on CI's software renderer.
+- **In Resolume on macOS, only driven through REST**: v0.2.2 loaded in Arena 7.29, all five
+  presets listed and recalled exactly (`arena_presets.py check`) and drawn as stills
+  (`shots`), never watched moving. The repeat guard, the clock switch, `HostGLState` and the
+  log folder are proven by the harness, not in Arena. No real audio has reached it in a
+  host. The harness has run on this Mac's GPU and on CI's software renderer. v0.2.2 on
+  Windows: WINDOWS_PENDING.
 - No phase lock to the host's `barPhase` (rate lock only).
 - A quiet band hears the leading edge of a sharp transient (AGENTS.md's traps,
   the user guide). The Detected tempo's octave error on grooves is fixed in
   v0.1.1; a breakbeat with ghost snares and an off-beat-bass groove at 80..90
   BPM still read at the wrong level (printed by `--groove`, not asserted).
-- No presets, no OpenFX port. User guide in `docs/`, browser demo in `demo/`.
+- No Preset control (the five presets are Arena-only), no OpenFX port. User guide in
+  `docs/`, browser demo in `demo/`.
 - **Tempo Out has never sent a tempo to a Resolume.** Unmeasured: the plugin's own send arriving,
   Resolume reporting the new tempo back via `SetBeatInfo` (the NOT TAKEN, OVERRIDDEN and "already
   there" logic depends on it), a clip at opacity 0 / bypassed still running, Hide Screen under
@@ -171,6 +252,9 @@ Every check carries its negative control and asserts that it fails.
   on its own clock and hands the port the programme's tempo as the host's. Not
   Resolume's FFT. Speed, Rows Visible and Scale are dropdowns (no integer type in
   the kit).
+- v0.2.2's repeat guard and clock offset are not ported: the page declares seconds, so
+  there is no unit vote and no switch. Nor are the Arena presets (Resolume's menu, not a
+  control).
 - `demo/vendor/` is the shared kit — never edit it; fix it in
   `stoatworks-backend/resolume-demo/kit/` and re-run its `sync.sh pattern`.
 
@@ -180,5 +264,7 @@ Every check carries its negative control and asserts that it fails.
 Resolume). It records the GL driver, the host clock's unit, whether audio
 reached the layer, which tempo the clock follows (and whether a detected one
 is live, lost or not settled), and Tempo Out's transitions (`tempo out:` lines).
+The folder is made by mkdir(2) at the first InitGL (a quote in the path is fine), never
+through a shell.
 
     ~/Library/Logs/pattern/pattern.YYYY-MM-DD.log
