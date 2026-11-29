@@ -95,6 +95,14 @@ public:
 	/// the millisecond path is exercised with no GL context.
 	double TickClock();
 
+	/// `Advance( hostSeconds )`, unless this draw is a repeat of the instant
+	/// the tracker last advanced to -- what `ProcessOpenGL` calls. Resolume
+	/// draws each instant two or more times (preview, output, thumbnails)
+	/// with SetTime restating the same time; a repeat draws the pattern as it
+	/// stands and advances nothing. More than `kMaxRepeats` in a row is a
+	/// stopped clock, and that call counts. Returns false for a repeat.
+	bool AdvanceUnlessRepeat( double hostSeconds );
+
 	/// The screen the next ProcessOpenGL would draw, and where it would put
 	/// it on an output of this size. Both const and GL-free.
 	Screen BuildScreen() const;
@@ -107,9 +115,19 @@ public:
 	/// magnitude -- and wants no guessing.
 	void ForceSecondsClock() { mClock.ForceSeconds(); }
 	void ForceMillisecondsClock() { mClock.ForceMilliseconds(); }
+	const Clock& HostClock() const { return mClock; }
+	Clock&       ClockForTest() { return mClock; }
+
+	/// The --redraw negative control: every draw advances the tracker, a
+	/// repeat of the same host time included, as up to v0.2.1. Not reachable
+	/// from a parameter.
+	bool debugNoRepeatGuard = false;
 
 	/// The --grid negative control: a fractional scale in the shader. 0 off.
 	float debugFractionalScale = 0.0f;
+
+	/// For the --glstate negative control (`Renderer::debugLeakGLState`).
+	Renderer& RendererForTest() { return mRenderer; }
 
 	/// Tempo Out for one frame at `wallSeconds` (a monotonic clock every
 	/// instance shares). `ProcessOpenGL` calls it after `Advance`; the
@@ -158,6 +176,14 @@ private:
 	int         mInstanceId = 0;
 	std::string mTag;
 	std::string mDisplay;///< GetParameterDisplay's buffer: the host reads it after we return
+
+	/// The repeat guard (AdvanceUnlessRepeat): a draw whose host time moved
+	/// by less than this, in seconds, is the last instant again ...
+	static constexpr double kRepeatSeconds = 0.0005;
+	/// ... while there have been no more than this many in a row.
+	static constexpr int kMaxRepeats = 8;
+	double mAdvancedHostTime = -1.0;///< the raw host time the tracker last advanced to; -1 none
+	int    mRepeatRun        = 0;
 
 	bool   mGlReady      = false;
 	bool   mHostTimeSeen = false;

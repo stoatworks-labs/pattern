@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.15)
 
 project(Pattern
-    VERSION 0.2.1
+    VERSION 0.2.2
     LANGUAGES CXX
 )
 
@@ -84,18 +84,28 @@ add_library(pattern_core OBJECT
     source/Screen.cpp
     source/Shaders.h
     source/Shaders.cpp
+    source/GLState.h
     source/Render.h
     source/Render.cpp
     source/OscSend.h
     source/OscSend.cpp
     source/Pattern.h
     source/Pattern.cpp
+    source/ArenaPresets.h
+    source/ArenaPresets.cpp
 )
 
 target_include_directories(pattern_core PUBLIC source)
 target_link_libraries(pattern_core PUBLIC ffgl::sdk)
 target_compile_definitions(pattern_core PUBLIC PATTERN_VERSION="${PROJECT_VERSION}")
 set_target_properties(pattern_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# Arena-native presets (presets/arena/**.xml, built by arena_presets.py),
+# written into Resolume's preset folder on first load under a ledger keyed by
+# PN01. See source/ArenaPresets.h.
+# Anywhere but Resolume it writes nothing.
+include(cmake/ArenaPresets.cmake)
+arena_presets_embed(pattern_core "${CMAKE_CURRENT_SOURCE_DIR}/presets/arena" PN01)
 
 find_package(Threads REQUIRED)
 target_link_libraries(pattern_core PUBLIC Threads::Threads)
@@ -187,4 +197,8 @@ if(PATTERN_BUILD_TOOLS AND APPLE)
     add_test(NAME names    COMMAND pntest --names)
     add_test(NAME font     COMMAND pntest --font)
     add_test(NAME grid     COMMAND pntest --grid)
+    add_test(NAME redraw   COMMAND pntest --redraw)
+    add_test(NAME hostclock COMMAND pntest --hostclock)
+    add_test(NAME diag     COMMAND pntest --diag)
+    add_test(NAME glstate  COMMAND pntest --glstate)
 endif()

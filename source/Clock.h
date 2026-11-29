@@ -30,6 +30,24 @@
 
     Until it is settled, and for a host that never calls `SetTime`, the real
     clock is used: wrong in origin, right in rate.
+
+    ## The switch is not a seek
+
+    The frame the unit is decided on is the frame the reading changes from
+    the real clock (seconds since the first frame, a fraction of a second by
+    then) to the host's (Resolume's ~499,000 s). Read raw, that is a step of
+    half a million seconds ACROSS two clocks, and the tracker took it as a
+    jump forward: the pattern was cleared, the cursor and the POS/PAT
+    counters landed wherever 499,000 s divided by a row put them (row 0 was
+    not where the clip started), every onset floor snapped to that one
+    frame's flux (the false notes `--prime` exists to forbid), and the tempo
+    detector's ring filled with one frame's value, which opened its
+    three-second gate at once. So the reading carries on from where the real
+    clock left it by that frame's own host step, and from then on it is the
+    host's time plus that fixed offset: the host's rate, its loops and seeks,
+    and no step that is not the host's own. A forced unit (the harness) has
+    no switch and no offset. `debugStepAcross` is the negative control, and
+    `pntest --hostclock` requires it to fail.
 */
 namespace pattern
 {
@@ -53,10 +71,19 @@ public:
 	/// Resolume does -- including at Resolume's measured ~499 million ms.
 	void ForceMilliseconds() { mScale = 0.001; mForced = true; }
 
+	/// Seconds per host unit: 1.0, 0.001, or 0 while undecided.
+	double Scale() const { return mScale; }
+
+	/// The negative control for "the switch is not a seek": the reading
+	/// jumps from the real clock to the host's raw time on the frame the
+	/// unit is decided, as it did up to v0.2.1. Never set in the plugin.
+	bool debugStepAcross = false;
+
 private:
 	static constexpr int kVotesNeeded = 4;
 
 	double mScale        = 0.0;///< 0 until decided; then 1.0 or 0.001
+	double mOffset       = 0.0;///< seconds added to the host's time from the frame the unit is decided on
 	double mSeconds      = 0.0;
 	double mWallStart    = -1.0;
 	double mLastRaw      = -1.0;

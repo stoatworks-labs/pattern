@@ -1,0 +1,220 @@
+{
+  "SW Pattern": {
+    "uid": "PN01",
+    "kind": "source",
+    "harvested_from": "Arena 7.29.0",
+    "params": [
+      {
+        "name": "Tempo Source",
+        "type": "choice",
+        "options": [
+          "Host",
+          "Detected",
+          "Manual"
+        ],
+        "default": "Host",
+        "values": [
+          0.0,
+          1.0,
+          2.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "BPM",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.4642857015132904
+      },
+      {
+        "name": "Speed",
+        "type": "range",
+        "min": 1.0,
+        "max": 31.0,
+        "default": 6.0
+      },
+      {
+        "name": "Swing",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.0
+      },
+      {
+        "name": "Rows",
+        "type": "choice",
+        "options": [
+          "64",
+          "32"
+        ],
+        "default": "64",
+        "values": [
+          0.0,
+          1.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Keep Notes",
+        "type": "bool",
+        "default": false
+      },
+      {
+        "name": "Channels",
+        "type": "choice",
+        "options": [
+          "4",
+          "8"
+        ],
+        "default": "4",
+        "values": [
+          0.0,
+          1.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Bin Law",
+        "type": "choice",
+        "options": [
+          "Linear",
+          "Log"
+        ],
+        "default": "Linear",
+        "values": [
+          0.0,
+          1.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Bin Value",
+        "type": "choice",
+        "options": [
+          "Magnitude",
+          "Power"
+        ],
+        "default": "Magnitude",
+        "values": [
+          0.0,
+          1.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Sensitivity",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.5
+      },
+      {
+        "name": "Band Split",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.4000000059604645
+      },
+      {
+        "name": "Fold Octaves",
+        "type": "bool",
+        "default": true
+      },
+      {
+        "name": "Audio",
+        "type": "choice",
+        "options": [
+          "Local",
+          "Composition",
+          "External"
+        ],
+        "default": "Composition",
+        "values": [
+          2.0,
+          0.0,
+          1.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Theme",
+        "type": "choice",
+        "options": [
+          "Grey",
+          "Blue",
+          "Green"
+        ],
+        "default": "Grey",
+        "values": [
+          0.0,
+          1.0,
+          2.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Rows Visible",
+        "type": "range",
+        "min": 3.0,
+        "max": 33.0,
+        "default": 17.0
+      },
+      {
+        "name": "Show VU",
+        "type": "bool",
+        "default": true
+      },
+      {
+        "name": "Show Effects",
+        "type": "bool",
+        "default": true
+      },
+      {
+        "name": "Scale",
+        "type": "range",
+        "min": 0.0,
+        "max": 8.0,
+        "default": 0.0
+      },
+      {
+        "name": "Send Tempo",
+        "type": "bool",
+        "default": false
+      },
+      {
+        "name": "OSC Port",
+        "type": "range",
+        "min": 1024.0,
+        "max": 65535.0,
+        "default": 7000.0
+      },
+      {
+        "name": "Default BPM",
+        "type": "range",
+        "min": 60.0,
+        "max": 200.0,
+        "default": 120.0
+      },
+      {
+        "name": "When Lost",
+        "type": "choice",
+        "options": [
+          "Hold",
+          "Default"
+        ],
+        "default": "Hold",
+        "values": [
+          0.0,
+          1.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Hide Screen",
+        "type": "bool",
+        "default": false
+      }
+    ]
+  }
+}

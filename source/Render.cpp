@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "Font.h"
+#include "GLState.h"
 #include "Shaders.h"
 
 namespace pattern
@@ -94,13 +95,19 @@ bool Renderer::InitGL()
 	{
 	}
 
+	// The uploads bind on unit 0 (the guard puts back the host's unit and
+	// its binding) from client memory (the guard unbinds a host's unpack
+	// buffer and row length for them).
+	HostGLState host;
+	host.restoreOnExit = !debugLeakGLState;
+	glActiveTexture( GL_TEXTURE0 );
+
 	const std::vector< uint8_t > pixels = font::Texture();
 	glGenTextures( 1, &mFont );
 	glBindTexture( GL_TEXTURE_2D, mFont );
 	glPixelStorei( GL_UNPACK_ALIGNMENT, 1 );
 	glTexImage2D( GL_TEXTURE_2D, 0, GL_R8, font::kTextureWidth, font::kTextureHeight, 0, GL_RED, GL_UNSIGNED_BYTE,
 				  pixels.data() );
-	glPixelStorei( GL_UNPACK_ALIGNMENT, 4 );
 	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
 	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
 	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
@@ -113,7 +120,6 @@ bool Renderer::InitGL()
 	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
 	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
 	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
-	glBindTexture( GL_TEXTURE_2D, 0 );
 	mScreenCols = mScreenRows = 0;
 
 	const GLenum err = glGetError();
@@ -153,13 +159,15 @@ void Renderer::Clear( int width, int height, GLuint hostFBO )
 {
 	if( width <= 0 || height <= 0 )
 		return;
-	GLfloat previous[ 4 ] = {};
-	glGetFloatv( GL_COLOR_CLEAR_VALUE, previous );
+	// A host's scissor box would leave part of the frame uncleared, and its
+	// colour mask part of each pixel; the guard switches both off and puts
+	// them back, with the framebuffer, the viewport and the clear colour.
+	HostGLState host;
+	host.restoreOnExit = !debugLeakGLState;
 	glBindFramebuffer( GL_FRAMEBUFFER, hostFBO );
 	glViewport( 0, 0, width, height );
 	glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
 	glClear( GL_COLOR_BUFFER_BIT );
-	glClearColor( previous[ 0 ], previous[ 1 ], previous[ 2 ], previous[ 3 ] );
 }
 
 void Renderer::Draw( const Screen& s, const Layout& l, const Palette& palette, int width, int height, GLuint hostFBO,
@@ -167,6 +175,11 @@ void Renderer::Draw( const Screen& s, const Layout& l, const Palette& palette, i
 {
 	if( !mReady || width <= 0 || height <= 0 || s.cols <= 0 || s.rows <= 0 )
 		return;
+
+	// Blend, depth, scissor and cull off and colour writes on for the draw,
+	// no unpack buffer for the upload; everything put back on the way out.
+	HostGLState host;
+	host.restoreOnExit = !debugLeakGLState;
 
 	// The screen, as an 8-bit integer texture: exact fetches, no filtering
 	// question to ask.
@@ -187,8 +200,6 @@ void Renderer::Draw( const Screen& s, const Layout& l, const Palette& palette, i
 
 	glBindFramebuffer( GL_FRAMEBUFFER, hostFBO );
 	glViewport( 0, 0, width, height );
-	glDisable( GL_DEPTH_TEST );
-	glDisable( GL_BLEND );
 
 	const GLuint prog = mProgram.GetGLID();
 	glUseProgram( prog );
@@ -221,14 +232,7 @@ void Renderer::Draw( const Screen& s, const Layout& l, const Palette& palette, i
 
 	glBindVertexArray( mVao );
 	glDrawArrays( GL_TRIANGLES, 0, 3 );
-
-	// ---- hand the context back ---------------------------------------------
-	glBindVertexArray( 0 );
-	glActiveTexture( GL_TEXTURE1 );
-	glBindTexture( GL_TEXTURE_2D, 0 );
-	glActiveTexture( GL_TEXTURE0 );
-	glBindTexture( GL_TEXTURE_2D, 0 );
-	glUseProgram( 0 );
+	// The context goes back to the host as `host` found it, on the way out.
 }
 
 } // namespace pattern

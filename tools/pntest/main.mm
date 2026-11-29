@@ -47,10 +47,28 @@
 	                at 640x360 and 320x180 (the one check that reads pixels);
 	                Hide Screen leaves every pixel transparent black
 	    --bench     ms/frame at 720p, 1080p and 4K
+	    --redraw    every instant drawn three times at one host time (Resolume's
+	                preview, output and thumbnails) leaves every cell, row,
+	                meter and tempo exactly where one draw does; a clock stopped
+	                for more than eight draws counts again
+	    --hostclock the clock as Resolume drives it -- milliseconds at 499
+	                million, the unit measured, not forced: no step across the
+	                real clock and the host's, row 0 where the clip started, no
+	                false note from loud audio at the start, no early tempo
+	    --diag      the constructor takes microseconds and touches no disk;
+	                the log folder is made without a shell, quote and all
+	    --glstate   a host's GL state, dirtied before InitGL and every draw,
+	                comes back as it was, and none of it reaches the picture
 
 	    --out f.png [--size WxH] [--frames N] [--fps N] [--audio PRESET]
 	                [--audio-bpm N] [--host-bpm N] [--set "Name=value" ...]
+	                [--repeat N]
 	    --pipe      raw RGBA frames on stdout, for the video pipeline
+	    --repeat N  (--out, --pipe) each instant drawn N times at one host
+	                time, as Resolume draws it; the frame is the last draw's.
+	                verify.sh holds --repeat 3 to --repeat 1, byte for byte
+	    --audio house  the release video's groove rendered as audio, through
+	                the FFT like a --wav (the other presets are one-frame bursts)
 
 	Every physics check carries its own negative control: the model perturbed
 	in one named way (`TrackerDebug`, or the plugin's `debugFractionalScale`),
@@ -120,14 +138,18 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
 
+#include "Diag.h"
 #include "Font.h"
 #include "Pattern.h"
 #include "tracker/Bands.h"
@@ -725,7 +747,8 @@ struct Gl
 	}
 	~Gl() { plugin.DeInitGL(); }
 
-	Image frame( double t )
+	/// One host draw at host time `t`: the sentinel cleared, SetTime, ProcessOpenGL.
+	void draw( double t )
 	{
 		ProcessOpenGLStruct gl = {};
 		gl.HostFBO             = target.fbo;
@@ -736,7 +759,22 @@ struct Gl
 		glBindFramebuffer( GL_FRAMEBUFFER, 0 );
 		plugin.SetTime( t );
 		plugin.ProcessOpenGL( &gl );
+	}
+
+	Image frame( double t )
+	{
+		draw( t );
 		return readBack( target );
+	}
+
+	/// `--repeat N`: the instant drawn N times at the same host time, as
+	/// Resolume draws a clip for its preview, its output and its thumbnails;
+	/// the picture is the last draw's.
+	Image frame( double t, int repeat )
+	{
+		for( int k = 1; k < repeat; ++k )
+			draw( t );
+		return frame( t );
 	}
 };
 
@@ -1769,6 +1807,376 @@ int runTempoWav( const std::string& path, double truth, double fps, double from,
 		return failures == 0 ? 0 : 1;
 	}
 	return 0;
+}
+
+//---------------------------------------------------------------------------
+// --redraw: Resolume draws each instant two or more times
+//
+// Preview, output and thumbnails, each with SetTime restating the same time.
+// Two plugins are fed the same audio frame by frame on Resolume's millisecond
+// clock; A is drawn once per instant and B three times, each draw exactly as
+// ProcessOpenGL makes it (SetTime, TickClock, AdvanceUnlessRepeat), and
+// everything the picture shows -- every cell, the rows, the meters, the
+// detected tempo -- must agree on every frame. Up to v0.2.1 every draw
+// stepped the tracker, and two things followed:
+//   - the repeat read no change since the draw before it and became the
+//     frame the onset detector's rising-edge test compared the next one
+//     with, so a sound whose flux stayed up past the 50 ms refractory (an
+//     attack smeared over three 50 fps frames by the FFT's window) fired
+//     again, or fired early and blocked the note that should have won;
+//   - a tempo the detector published on the first draw of an instant
+//     re-anchored the row clock on the second, a frame early, so the cursor
+//     crossed rows at other moments and notes landed a row away.
+// Host tempo at 50 fps shows the first alone, Detected at 60 fps the second.
+//---------------------------------------------------------------------------
+namespace
+{
+struct RedrawResult
+{
+	int  frames = 0, differing = 0, firstDiff = -1;
+	long notesOnce = 0, notesRepeated = 0;
+};
+
+bool sameCell( const Cell& a, const Cell& b )
+{
+	return a.written == b.written && a.note == b.note && a.sample == b.sample && a.volume == b.volume && a.pass == b.pass;
+}
+
+/// Everything the picture is made from.
+bool samePublished( const Tracker& a, const Tracker& b )
+{
+	if( a.RowsElapsed() != b.RowsElapsed() || a.DetectedBpm() != b.DetectedBpm() || a.TempoLive() != b.TempoLive() ||
+		a.Bpm() != b.Bpm() )
+		return false;
+	for( int k = 0; k < kMaxChannels; ++k )
+		if( a.Vu( k ) != b.Vu( k ) )
+			return false;
+	for( int r = 0; r < kMaxRows; ++r )
+		for( int k = 0; k < kMaxChannels; ++k )
+			if( !sameCell( a.At( r, k ), b.At( r, k ) ) )
+				return false;
+	return true;
+}
+
+/// The notes a frame wrote: cells written now that were not, or held
+/// something else, before it.
+struct Cells
+{
+	Cell c[ kMaxRows ][ kMaxChannels ];
+	void take( const Tracker& t )
+	{
+		for( int r = 0; r < kMaxRows; ++r )
+			for( int k = 0; k < kMaxChannels; ++k )
+				c[ r ][ k ] = t.At( r, k );
+	}
+	int written( const Tracker& t ) const
+	{
+		int n = 0;
+		for( int r = 0; r < kMaxRows; ++r )
+			for( int k = 0; k < kMaxChannels; ++k )
+			{
+				const Cell& now = t.At( r, k );
+				n += now.written && ( !sameCell( now, c[ r ][ k ] ) || now.strength != c[ r ][ k ].strength ) ? 1 : 0;
+			}
+		return n;
+	}
+};
+
+/// One host draw at host time `ms`, the way ProcessOpenGL makes it.
+void hostDraw( PatternPlugin& p, double ms )
+{
+	p.SetTime( ms );
+	p.AdvanceUnlessRepeat( p.TickClock() );
+}
+
+struct RedrawCase
+{
+	int         kind;
+	double      bpm, fps;
+	int         channels;
+	bool        detected;///< Tempo Source Detected; otherwise Host, at the groove's own tempo
+	const char* label;
+};
+
+RedrawResult redrawRun( const RedrawCase& c, const Wav& wav, double seconds, int draws, bool noGuard )
+{
+	const double fps = c.fps;
+	PatternPlugin a, b;
+	for( PatternPlugin* p : { &a, &b } )
+	{
+		p->ForceMillisecondsClock();
+		p->SetSampleRate( static_cast< unsigned int >( wav.rate ) );
+		p->SetFloatParameter( PT_TEMPO_SOURCE, c.detected ? 1.0f : 0.0f );
+		p->SetFloatParameter( PT_CHANNELS, c.channels == 8 ? 1.0f : 0.0f );
+		p->SetBeatInfo( c.detected ? 120.0f : static_cast< float >( c.bpm ), 0.0f );
+	}
+	b.debugNoRepeatGuard = noGuard;
+
+	RedrawResult r;
+	r.frames = static_cast< int >( seconds * fps );
+	float bins[ kBins ];
+	Cells before;
+	for( int f = 0; f < r.frames; ++f )
+	{
+		wav.bins( ( f + 1 ) / fps, bins );
+		inject( a, bins );
+		inject( b, bins );
+		const double ms = 499000000.0 + f * 1000.0 / fps;
+
+		before.take( a.State() );
+		hostDraw( a, ms );
+		r.notesOnce += before.written( a.State() );
+
+		before.take( b.State() );
+		for( int d = 0; d < draws; ++d )
+			hostDraw( b, ms );
+		r.notesRepeated += before.written( b.State() );
+
+		if( !samePublished( a.State(), b.State() ) )
+		{
+			++r.differing;
+			if( r.firstDiff < 0 )
+				r.firstDiff = f;
+		}
+	}
+	return r;
+}
+
+const RedrawCase kRedrawCases[] = {
+	{ Groove::House, 124.0, 60.0, 4, true, "the release video's house groove at 124, Detected, 60 fps, 4 channels" },
+	{ Groove::Arp, 128.0, 60.0, 8, true, "the syncopated pluck at 128, Detected, 60 fps, 8 channels" },
+	{ Groove::House, 124.0, 50.0, 8, false, "the house groove at 124, Host tempo, 50 fps (Resolume's), 8 channels" },
+};
+} // namespace
+
+int runRedraw()
+{
+	std::printf( "every instant drawn three times at one host time, as Resolume draws preview, output and thumbnails:\n"
+				 "the tracker must stand exactly where one draw per instant leaves it, on every frame\n"
+				 "(rendered grooves through the FFT, 20 s each, host clock in milliseconds at 499,000,000 ms)\n\n" );
+	constexpr double kSeconds = 20.0;
+	for( const RedrawCase& c : kRedrawCases )
+	{
+		const Wav          wav = Groove::render( c.kind, c.bpm, kSeconds + 1.0 );
+		const RedrawResult r   = redrawRun( c, wav, kSeconds, 3, false );
+		Check( r.differing == 0 && r.notesOnce == r.notesRepeated && r.notesOnce > 0,
+			   std::string( c.label ) + ": " + std::to_string( r.differing ) + " of " + std::to_string( r.frames ) +
+				   " frames differ; notes written " + std::to_string( r.notesOnce ) + " drawn once, " +
+				   std::to_string( r.notesRepeated ) + " drawn three times" );
+	}
+
+	// A clock that stops while the audio plays on: more than kMaxRepeats draws
+	// in a row is a stopped clock, not a repeat, and that draw counts.
+	{
+		PatternPlugin p;
+		p.ForceMillisecondsClock();
+		manual130( p );
+		const double ms = 499000000.0;
+		for( int f = 0; f < 30; ++f )
+		{
+			injectSilence( p );
+			hostDraw( p, ms + f * 1000.0 / 60.0 );
+		}
+		const double stopped = ms + 30 * 1000.0 / 60.0;
+		for( int d = 0; d < 30; ++d )
+		{
+			if( d < 20 )
+				injectSilence( p );
+			else
+				injectBurst( p, p.State().BandEdge( 1 ), p.State().BandEdge( 2 ) - 1, 1.0f );
+			hostDraw( p, stopped );
+		}
+		Check( writtenCells( p.State(), 64, 4 ) == 1,
+			   "a clock stopped for 30 draws still hears a burst that starts on the 21st (the draw after eight repeats counts): " +
+				   std::to_string( writtenCells( p.State(), 64, 4 ) ) + " note" );
+	}
+
+	std::printf( "\n  negative control -- must FAIL:\n" );
+	for( const int i : { 0, 2 } )
+	{
+		const RedrawCase&  c   = kRedrawCases[ i ];
+		const Wav          wav = Groove::render( c.kind, c.bpm, kSeconds + 1.0 );
+		const RedrawResult r   = redrawRun( c, wav, kSeconds, 3, true );
+		Check( r.differing > 0, std::string( "every draw stepping the tracker (v0.2.1), " ) + ( c.detected ? "Detected" : "Host tempo" ) +
+									" at " + F( c.fps, 0 ) + " fps, is rejected: " + std::to_string( r.differing ) + " of " +
+									std::to_string( r.frames ) + " frames differ, first at " + F( r.firstDiff / c.fps, 2 ) +
+									" s; notes " + std::to_string( r.notesOnce ) + " once, " + std::to_string( r.notesRepeated ) +
+									" three times" );
+	}
+	return failures == 0 ? 0 : 1;
+}
+
+//---------------------------------------------------------------------------
+// --hostclock: the plugin's own clock, as Resolume drives it
+//
+// Every other check forces the clock's unit. Resolume does not: the plugin
+// measures it (Clock.h), runs on the real clock until four frames agree, and
+// then switches to the host's time -- 499,000 s on the measured machine.
+// Here SetTime is in milliseconds from 499,000,000 ms, the unit is NOT
+// forced, and the first frames are paced in real time so the unit is
+// measured rather than told. Up to v0.2.1 the reading stepped across the two
+// clocks on the switch frame -- half a million seconds -- and the tracker
+// took it as a jump: cursor and counters wherever 499,000 s put them, every
+// onset floor snapped to one frame's flux, the tempo ring filled with one
+// frame's value.
+//---------------------------------------------------------------------------
+namespace
+{
+constexpr double kResolumeEpochMs = 499000000.0;
+constexpr int    kPacedFrames     = 12;///< real-time frames at the start: the unit is decided by the fifth
+
+/// Drives `p` as Resolume would: frame `f` is SetTime( epoch + f / fps in
+/// ms ), the clock measured, the tracker advanced. The first kPacedFrames
+/// frames wait for the wall clock to reach f / fps.
+struct ResolumeHost
+{
+	double                                fps = 60.0;
+	bool                                  stepAcross = false;
+	std::chrono::steady_clock::time_point start;
+
+	double frame( PatternPlugin& p, int f )
+	{
+		if( f == 0 )
+		{
+			p.ClockForTest().debugStepAcross = stepAcross;
+			start = std::chrono::steady_clock::now();
+		}
+		if( f < kPacedFrames )
+			std::this_thread::sleep_until( start + std::chrono::duration_cast< std::chrono::steady_clock::duration >(
+														 std::chrono::duration< double >( f / fps ) ) );
+		p.SetTime( kResolumeEpochMs + f * 1000.0 / fps );
+		const double seconds = p.TickClock();
+		p.AdvanceUnlessRepeat( seconds );
+		return seconds;
+	}
+};
+
+struct ClockRun
+{
+	double  worstStep = 0.0;///< the largest |reading step - 1 / fps|, seconds
+	int     rowJumps  = 0;  ///< frames whose cursor moved by more than one row
+	int64_t rows = 0, expectedRows = 0, pass = -1;
+	double  loopBack = 0.0;///< the reading's drop when the host loops one second back
+	std::string unit;
+};
+
+ClockRun clockRun( bool stepAcross )
+{
+	PatternPlugin p;
+	manual130( p );
+	injectSilence( p );
+	ResolumeHost host;
+	host.stepAcross = stepAcross;
+	ClockRun     r;
+	const int    frames = 150;// 2.5 s
+	double       last   = 0.0;
+	int64_t      lastRows = 0;
+	for( int f = 0; f < frames; ++f )
+	{
+		const double s = host.frame( p, f );
+		if( f > 0 )
+			r.worstStep = std::max( r.worstStep, std::fabs( ( s - last ) - 1.0 / host.fps ) );
+		if( p.State().RowsElapsed() - lastRows > 1 || p.State().RowsElapsed() < lastRows )
+			++r.rowJumps;
+		last     = s;
+		lastRows = p.State().RowsElapsed();
+	}
+	const double T = 6 * 2.5 / 130.0;
+	r.rows         = p.State().RowsElapsed();
+	r.expectedRows = static_cast< int64_t >( std::floor( ( frames - 1 ) / host.fps / T ) );
+	r.pass         = p.State().Pass();
+	r.unit         = p.HostClock().Unit();
+	// A loop point one second back in host time.
+	p.SetTime( kResolumeEpochMs + ( frames - 1 ) * 1000.0 / host.fps - 1000.0 );
+	r.loopBack = last - p.TickClock();
+	return r;
+}
+
+/// The --prime scenario on the real clock path: loud stationary noise from
+/// the first frame. Returns the notes written in the first second.
+int noiseAtStart( bool stepAcross )
+{
+	PatternPlugin p;
+	manual130( p );
+	ResolumeHost host;
+	host.stepAcross = stepAcross;
+	Synth noise;
+	noise.kind = Synth::Noise;
+	float bins[ kBins ];
+	for( int f = 0; f <= 60; ++f )
+	{
+		noise.bins( f, bins );
+		inject( p, bins );
+		host.frame( p, f );
+	}
+	return writtenCells( p.State(), 64, 4 );
+}
+
+/// A metronome at 120 with Tempo Source Detected: the seconds after the
+/// first frame at which the first tempo was published, and what it was.
+void metronomeAtStart( bool stepAcross, double& firstAt, double& firstBpm, double& finalBpm )
+{
+	PatternPlugin p;
+	p.SetFloatParameter( PT_TEMPO_SOURCE, 1.0f );
+	ResolumeHost host;
+	host.stepAcross = stepAcross;
+	Synth m;
+	m.kind = Synth::Metronome;
+	m.bpm  = 120.0;
+	float bins[ kBins ];
+	firstAt = -1.0;
+	for( int f = 0; f < 600; ++f )
+	{
+		m.bins( f, bins );
+		inject( p, bins );
+		host.frame( p, f );
+		if( firstAt < 0.0 && p.State().TempoSettled() )
+		{
+			firstAt  = f / host.fps;
+			firstBpm = p.State().DetectedBpm();
+		}
+	}
+	finalBpm = p.State().DetectedBpm();
+}
+} // namespace
+
+int runHostClock()
+{
+	std::printf( "the plugin's own clock as Resolume drives it: SetTime in MILLISECONDS from 499,000,000 ms, the unit NOT\n"
+				 "forced, the first %d frames paced in real time (60 fps) so the unit is measured\n\n",
+				 kPacedFrames );
+	{
+		const ClockRun r = clockRun( false );
+		Check( r.unit == "milliseconds", "the unit is measured as " + r.unit );
+		Check( r.worstStep <= 0.05, "every frame's reading steps by one frame, the switch from the real clock to the host's included "
+									"(worst " + F( r.worstStep * 1000.0, 1 ) + " ms off 16.7; allowed 50 for the paced frames' sleep)" );
+		Check( r.rowJumps == 0 && std::llabs( r.rows - r.expectedRows ) <= 1 && r.pass == 0,
+			   "row 0 is where the clip started: after 2.5 s the cursor has run " + std::to_string( r.rows ) + " rows (expected " +
+				   std::to_string( r.expectedRows ) + " +-1), pattern " + std::to_string( r.pass ) + " (POS 00), " +
+				   std::to_string( r.rowJumps ) + " frames jumped" );
+		Check( std::fabs( r.loopBack - 1.0 ) <= 1e-6, "a loop point one second back in host time reads " + F( r.loopBack, 6 ) + " s back" );
+	}
+	{
+		const int notes = noiseAtStart( false );
+		Check( notes == 0, "loud noise already playing when the clip starts writes no false note in its first second (" +
+							   std::to_string( notes ) + "; --prime's claim, on the real clock path)" );
+	}
+	{
+		double firstAt = -1.0, firstBpm = 0.0, finalBpm = 0.0;
+		metronomeAtStart( false, firstAt, firstBpm, finalBpm );
+		Check( firstAt >= 3.0 && std::fabs( firstBpm - 120.0 ) <= 1.0 && std::fabs( finalBpm - 120.0 ) <= 1.0,
+			   "a metronome at 120: the first tempo is published at " + F( firstAt, 2 ) + " s (not before the detector's 3 s of envelope), " +
+				   F( firstBpm, 2 ) + " BPM; " + F( finalBpm, 2 ) + " at 10 s" );
+	}
+
+	std::printf( "\n  negative control -- must FAIL:\n" );
+	{
+		const ClockRun r = clockRun( true );
+		Check( r.worstStep > 1.0 || r.rowJumps > 0, "the reading stepping across the two clocks (v0.2.1) is rejected: a step of " +
+														 F( r.worstStep, 1 ) + " s, " + std::to_string( r.rows ) + " rows after 2.5 s, pattern " +
+														 std::to_string( r.pass ) );
+	}
+	return failures == 0 ? 0 : 1;
 }
 
 //---------------------------------------------------------------------------
@@ -2877,6 +3285,105 @@ int runOsc()
 }
 
 //---------------------------------------------------------------------------
+// --diag: the constructor is quick and touches no disk; the log folder is
+// made without a shell
+//
+// Arena 7.29 deinitialises one plugin on another thread while it
+// instantiates the next, and the SDK deletes its prototype mid-instantiation
+// when a constructor is slow: a constructor must take microseconds and do no
+// I/O. The log folder is made at the first InitGL (`diag::init`); up to v0.2.1
+// that ran `std::system( "mkdir -p '<folder>'" )` -- a shell forked from the
+// host's GL thread, milliseconds, and a quote in the folder (a home folder
+// called o'brien) ended the shell's string, so the folder was never made and
+// nothing was ever logged. Run on its own: the log opens once per process.
+//---------------------------------------------------------------------------
+namespace
+{
+bool exists( const std::string& path )
+{
+	struct stat st;
+	return ::stat( path.c_str(), &st ) == 0;
+}
+} // namespace
+
+int runDiag()
+{
+	std::printf( "the constructor: quick, no disk; the log folder: made at InitGL without a shell, whatever it is called\n\n" );
+	const char* tmp  = std::getenv( "TMPDIR" );
+	std::string base = std::string( tmp != nullptr && *tmp != '\0' ? tmp : "/tmp" );
+	if( base.back() != '/' )
+		base += '/';
+	base += "pntest-diag-XXXXXX";
+	std::vector< char > buffer( base.begin(), base.end() );
+	buffer.push_back( '\0' );
+	if( ::mkdtemp( buffer.data() ) == nullptr )
+	{
+		std::printf( "  cannot make a temporary folder under %s\n", base.c_str() );
+		return 1;
+	}
+	const std::string root   = buffer.data();
+	const std::string folder = root + "/o'brien/Library/Logs/pattern";
+	::setenv( "PATTERN_LOG_DIR", folder.c_str(), 1 );
+
+	// The first instance in the process, as Arena makes it: timed, and with
+	// the log folder named and not yet made.
+	double firstMs = 0.0, worstMs = 0.0;
+	{
+		const auto start = std::chrono::steady_clock::now();
+		auto       first = std::make_unique< PatternPlugin >();
+		firstMs          = std::chrono::duration< double, std::milli >( std::chrono::steady_clock::now() - start ).count();
+		for( int i = 0; i < 50; ++i )
+		{
+			const auto t0 = std::chrono::steady_clock::now();
+			PatternPlugin p;
+			worstMs = std::max( worstMs, std::chrono::duration< double, std::milli >( std::chrono::steady_clock::now() - t0 ).count() );
+		}
+	}
+	Check( firstMs < 2.0 && worstMs < 2.0, "the first constructor in the process took " + F( firstMs, 3 ) + " ms, the worst of the next 50 " +
+											   F( worstMs, 3 ) + " ms (allowed 2)" );
+	Check( !exists( root + "/o'brien" ), "and 51 constructors touched no disk: the log folder is not there yet" );
+
+	const auto start = std::chrono::steady_clock::now();
+	diag::init();
+	const double initMs = std::chrono::duration< double, std::milli >( std::chrono::steady_clock::now() - start ).count();
+	diag::info( "pntest --diag" );
+	const std::string path = diag::logPath();
+	std::string       text;
+	{
+		std::ifstream file( path );
+		text.assign( std::istreambuf_iterator< char >( file ), std::istreambuf_iterator< char >() );
+	}
+	Check( exists( folder ) && text.find( "pntest --diag" ) != std::string::npos,
+		   "InitGL's diag::init makes a log folder with a quote in its path, three levels deep, and logs into it (" +
+			   std::string( exists( folder ) ? "made" : "NOT made" ) + ", " + F( initMs, 3 ) + " ms with the first line written)" );
+
+	std::printf( "\n  negative control -- must FAIL:\n" );
+	const std::string other = root + "/o'neill/Library/Logs/pattern";
+	{
+		// v0.2.1's way, run here and not in the plugin. The shell's own
+		// complaint about the quote goes to /dev/null with our stderr.
+		const std::string command = "mkdir -p '" + other + "'";
+		const int         saved   = ::dup( 2 );
+		const int         null    = ::open( "/dev/null", O_WRONLY );
+		::dup2( null, 2 );
+		(void)std::system( command.c_str() );
+		::dup2( saved, 2 );
+		::close( null );
+		::close( saved );
+		Check( !exists( other ), "the shell's `mkdir -p '<folder>'` (v0.2.1) does not make a folder with a quote in it (" +
+									 std::string( exists( other ) ? "made" : "not made" ) + ")" );
+	}
+
+	// Leave nothing behind.
+	::unlink( path.c_str() );
+	for( const std::string& made : { folder, other } )
+		for( std::string dir = made; dir.size() > root.size(); dir = dir.substr( 0, dir.rfind( '/' ) ) )
+			::rmdir( dir.c_str() );
+	::rmdir( root.c_str() );
+	return failures == 0 ? 0 : 1;
+}
+
+//---------------------------------------------------------------------------
 // --names, --list, --font
 //---------------------------------------------------------------------------
 int runNames()
@@ -3312,6 +3819,294 @@ int runGrid()
 }
 
 //---------------------------------------------------------------------------
+// --glstate: the host's GL state comes back as it was handed over
+//
+// A host's state is dirtied before InitGL and before every draw -- its own
+// framebuffers for drawing and reading, a viewport, blending, a scissor box,
+// culling with its winding, depth, a colour mask, a clear colour, a program,
+// a vertex array, textures on units 0, 1 and 3 with unit 3 active, a pixel-
+// unpack buffer and an unpack alignment, row length and skips -- and after
+// each call every one of them must read back as it was, with no GL error.
+// And the picture drawn under that state must be the picture drawn under the
+// default one, byte for byte: a scissor box, culling, a colour mask or an
+// unpack buffer the plugin inherited would eat the draw or the uploads.
+//---------------------------------------------------------------------------
+namespace
+{
+GLuint hostProgram()
+{
+	const char* vs = "#version 410 core\nvoid main() { gl_Position = vec4( 0.0 ); }\n";
+	const char* fs = "#version 410 core\nout vec4 c;\nvoid main() { c = vec4( 1.0 ); }\n";
+	const GLuint v = glCreateShader( GL_VERTEX_SHADER ), f = glCreateShader( GL_FRAGMENT_SHADER );
+	glShaderSource( v, 1, &vs, nullptr );
+	glShaderSource( f, 1, &fs, nullptr );
+	glCompileShader( v );
+	glCompileShader( f );
+	const GLuint prog = glCreateProgram();
+	glAttachShader( prog, v );
+	glAttachShader( prog, f );
+	glLinkProgram( prog );
+	glDeleteShader( v );
+	glDeleteShader( f );
+	return prog;
+}
+
+/// Everything back to GL's defaults, with nothing bound.
+void defaultState( int w, int h )
+{
+	glBindFramebuffer( GL_FRAMEBUFFER, 0 );
+	glViewport( 0, 0, w, h );
+	glDisable( GL_BLEND );
+	glBlendFuncSeparate( GL_ONE, GL_ZERO, GL_ONE, GL_ZERO );
+	glDisable( GL_SCISSOR_TEST );
+	glDisable( GL_CULL_FACE );
+	glFrontFace( GL_CCW );
+	glDisable( GL_DEPTH_TEST );
+	glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+	glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+	glUseProgram( 0 );
+	glBindVertexArray( 0 );
+	for( const int unit : { 3, 1, 0 } )
+	{
+		glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + unit ) );
+		glBindTexture( GL_TEXTURE_2D, 0 );
+	}
+	glBindBuffer( GL_PIXEL_UNPACK_BUFFER, 0 );
+	glPixelStorei( GL_UNPACK_ALIGNMENT, 4 );
+	glPixelStorei( GL_UNPACK_ROW_LENGTH, 0 );
+	glPixelStorei( GL_UNPACK_SKIP_PIXELS, 0 );
+	glPixelStorei( GL_UNPACK_SKIP_ROWS, 0 );
+}
+
+/// A host's own objects, and the state it hands over with them bound.
+struct HostState
+{
+	int    w, h;
+	GLuint drawFbo, readFbo;
+	GLuint program = 0, vao = 0, tex[ 3 ] = {}, unpack = 0;
+
+	HostState( int width, int height, GLuint draw, GLuint read ) : w( width ), h( height ), drawFbo( draw ), readFbo( read )
+	{
+		program = hostProgram();
+		glGenVertexArrays( 1, &vao );
+		glGenTextures( 3, tex );
+		for( GLuint t : tex )
+		{
+			glBindTexture( GL_TEXTURE_2D, t );
+			glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA8, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr );
+		}
+		glBindTexture( GL_TEXTURE_2D, 0 );
+		glGenBuffers( 1, &unpack );
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, unpack );
+		glBufferData( GL_PIXEL_UNPACK_BUFFER, 64, nullptr, GL_STREAM_DRAW );
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, 0 );
+	}
+	~HostState()
+	{
+		glDeleteProgram( program );
+		glDeleteVertexArrays( 1, &vao );
+		glDeleteTextures( 3, tex );
+		glDeleteBuffers( 1, &unpack );
+	}
+
+	void apply() const
+	{
+		glBindFramebuffer( GL_DRAW_FRAMEBUFFER, drawFbo );
+		glBindFramebuffer( GL_READ_FRAMEBUFFER, readFbo );
+		glViewport( 3, 5, w - 7, h - 9 );
+		glEnable( GL_BLEND );
+		glBlendFuncSeparate( GL_SRC_ALPHA, GL_ONE, GL_ONE, GL_ZERO );
+		glEnable( GL_SCISSOR_TEST );
+		glScissor( 10, 10, w / 3, h / 3 );
+		glEnable( GL_CULL_FACE );
+		glFrontFace( GL_CW );// the plugin's one triangle is counter-clockwise: a back face here
+		glEnable( GL_DEPTH_TEST );
+		glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE );
+		glClearColor( 0.1f, 0.2f, 0.3f, 0.4f );
+		glUseProgram( program );
+		glBindVertexArray( vao );
+		for( int i = 0; i < 3; ++i )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + ( i == 2 ? 3 : i ) ) );
+			glBindTexture( GL_TEXTURE_2D, tex[ i ] );
+		}
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, unpack );
+		glPixelStorei( GL_UNPACK_ALIGNMENT, 8 );
+		glPixelStorei( GL_UNPACK_ROW_LENGTH, 7 );
+		glPixelStorei( GL_UNPACK_SKIP_PIXELS, 1 );
+		glPixelStorei( GL_UNPACK_SKIP_ROWS, 2 );
+	}
+
+	/// The things that did not come back as `apply` left them; errors count.
+	int wrong() const
+	{
+		GLint     vp[ 4 ], i = 0, sc[ 4 ];
+		GLfloat   cc[ 4 ];
+		GLboolean mask[ 4 ];
+		int       n   = 0;
+		auto      eq  = [ & ]( GLenum name, GLint want ) {
+            glGetIntegerv( name, &i );
+            n += i != want;
+		};
+		glGetIntegerv( GL_VIEWPORT, vp );
+		n += vp[ 0 ] != 3 || vp[ 1 ] != 5 || vp[ 2 ] != w - 7 || vp[ 3 ] != h - 9;
+		eq( GL_DRAW_FRAMEBUFFER_BINDING, static_cast< GLint >( drawFbo ) );
+		eq( GL_READ_FRAMEBUFFER_BINDING, static_cast< GLint >( readFbo ) );
+		n += !glIsEnabled( GL_BLEND );
+		eq( GL_BLEND_SRC_RGB, GL_SRC_ALPHA );
+		eq( GL_BLEND_DST_RGB, GL_ONE );
+		eq( GL_BLEND_SRC_ALPHA, GL_ONE );
+		eq( GL_BLEND_DST_ALPHA, GL_ZERO );
+		n += !glIsEnabled( GL_SCISSOR_TEST );
+		glGetIntegerv( GL_SCISSOR_BOX, sc );
+		n += sc[ 0 ] != 10 || sc[ 1 ] != 10 || sc[ 2 ] != w / 3 || sc[ 3 ] != h / 3;
+		n += !glIsEnabled( GL_CULL_FACE );
+		eq( GL_FRONT_FACE, GL_CW );
+		n += !glIsEnabled( GL_DEPTH_TEST );
+		glGetBooleanv( GL_COLOR_WRITEMASK, mask );
+		n += !mask[ 0 ] || !mask[ 1 ] || !mask[ 2 ] || mask[ 3 ];
+		glGetFloatv( GL_COLOR_CLEAR_VALUE, cc );
+		n += cc[ 0 ] != 0.1f || cc[ 1 ] != 0.2f || cc[ 2 ] != 0.3f || cc[ 3 ] != 0.4f;
+		eq( GL_CURRENT_PROGRAM, static_cast< GLint >( program ) );
+		eq( GL_VERTEX_ARRAY_BINDING, static_cast< GLint >( vao ) );
+		eq( GL_ACTIVE_TEXTURE, GL_TEXTURE3 );
+		for( int k = 0; k < 3; ++k )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + ( k == 2 ? 3 : k ) ) );
+			eq( GL_TEXTURE_BINDING_2D, static_cast< GLint >( tex[ k ] ) );
+		}
+		glActiveTexture( GL_TEXTURE3 );
+		eq( GL_PIXEL_UNPACK_BUFFER_BINDING, static_cast< GLint >( unpack ) );
+		eq( GL_UNPACK_ALIGNMENT, 8 );
+		eq( GL_UNPACK_ROW_LENGTH, 7 );
+		eq( GL_UNPACK_SKIP_PIXELS, 1 );
+		eq( GL_UNPACK_SKIP_ROWS, 2 );
+		while( glGetError() != GL_NO_ERROR )
+			++n;
+		return n;
+	}
+};
+
+struct GLStateRun
+{
+	int   wrongInit = 0, wrongDraw = 0;
+	bool  initFailed = false;///< InitGL refused under the host's state (then retried under the default, so the draws still run)
+	Image last;
+
+	/// Pixels still holding the sentinel: a picture that was never drawn.
+	int sentinel() const
+	{
+		int n = 0;
+		for( size_t i = 0; i + 3 < last.px.size(); i += 4 )
+			n += last.px[ i ] == 255 && last.px[ i + 1 ] == 0 && last.px[ i + 2 ] == 255;
+		return n;
+	}
+};
+
+/// 90 frames of the drum pattern; `host` set: under a host's state, read
+/// back after InitGL and after every draw. `hide`: Hide Screen on.
+GLStateRun glStateRun( int w, int h, bool host, bool hide, bool leak )
+{
+	GLStateRun r;
+	PatternPlugin p;
+	p.ForceSecondsClock();
+	p.SetBeatInfo( 125.0f, 0.0f );
+	p.SetFloatParameter( PT_HIDE_SCREEN, hide ? 1.0f : 0.0f );
+	p.RendererForTest().debugLeakGLState = leak;
+	Target    target( w, h ), other( w, h );
+	HostState state( w, h, target.fbo, other.fbo );
+	defaultState( w, h );
+	while( glGetError() != GL_NO_ERROR )
+	{
+	}
+
+	FFGLViewportStruct vp = { 0, 0, static_cast< FFUInt32 >( w ), static_cast< FFUInt32 >( h ) };
+	if( host )
+		state.apply();
+	r.initFailed = p.InitGL( &vp ) != FF_SUCCESS;
+	if( host )
+		r.wrongInit = state.wrong();
+	defaultState( w, h );
+	if( r.initFailed )
+	{
+		p.DeInitGL();
+		if( p.InitGL( &vp ) != FF_SUCCESS )
+			std::printf( "  InitGL FAILED under the default state too\n" );
+		defaultState( w, h );
+	}
+
+	Synth beats;
+	beats.kind = Synth::Beats;
+	beats.bpm  = 125.0;
+	float bins[ kBins ];
+	for( int f = 0; f < 90; ++f )
+	{
+		beats.bins( f, bins );
+		inject( p, bins );
+		glBindFramebuffer( GL_FRAMEBUFFER, target.fbo );
+		glClearColor( 1.0f, 0.0f, 1.0f, 1.0f );// the sentinel
+		glClear( GL_COLOR_BUFFER_BIT );
+		defaultState( w, h );
+		if( host )
+			state.apply();
+		ProcessOpenGLStruct pg = {};
+		pg.HostFBO             = target.fbo;
+		p.SetTime( f / 60.0 );
+		p.ProcessOpenGL( &pg );
+		if( host )
+			r.wrongDraw += state.wrong();
+		defaultState( w, h );
+	}
+	r.last = readBack( target );
+	p.DeInitGL();
+	defaultState( w, h );
+	return r;
+}
+
+size_t differentBytes( const Image& a, const Image& b )
+{
+	size_t n = 0;
+	for( size_t i = 0; i < a.px.size() && i < b.px.size(); ++i )
+		n += a.px[ i ] != b.px[ i ];
+	return n + ( a.px.size() > b.px.size() ? a.px.size() - b.px.size() : b.px.size() - a.px.size() );
+}
+} // namespace
+
+int runGLState()
+{
+	if( !openGL() )
+		return 1;
+	std::printf( "the host's GL state comes back as it was handed over, and none of it reaches the picture\n"
+				 "(a host's framebuffers, viewport, blend, scissor, cull, depth, colour mask, clear colour, program,\n"
+				 " vertex array, textures on units 0, 1, 3 with 3 active, unpack buffer and store, before InitGL and every draw)\n\n" );
+	for( const Raster& raster : kRasters )
+		for( const bool hide : { false, true } )
+		{
+			const GLStateRun clean = glStateRun( raster.w, raster.h, false, hide, false );
+			const GLStateRun dirty = glStateRun( raster.w, raster.h, true, hide, false );
+			const size_t     diff  = differentBytes( clean.last, dirty.last );
+			const std::string where = std::to_string( raster.w ) + "x" + std::to_string( raster.h ) + ( hide ? ", Hide Screen" : "" );
+			Check( !dirty.initFailed && !clean.initFailed, where + ": InitGL under the host's state " +
+															   ( dirty.initFailed ? "FAILED (its unpack buffer took the font upload)" : "succeeds" ) );
+			Check( dirty.wrongInit == 0 && dirty.wrongDraw == 0,
+				   where + ": " + std::to_string( dirty.wrongInit ) + " things not put back after InitGL, " +
+					   std::to_string( dirty.wrongDraw ) + " over 90 draws (GL errors included)" );
+			Check( diff == 0 && clean.sentinel() == 0,
+				   where + ": the picture under the host's state is the default state's, byte for byte (" + std::to_string( diff ) +
+					   " bytes differ; " + std::to_string( clean.sentinel() ) + " pixels left undrawn)" );
+		}
+
+	std::printf( "\n  negative control -- must FAIL:\n" );
+	{
+		const GLStateRun dirty = glStateRun( 320, 180, true, false, true );
+		Check( dirty.wrongInit + dirty.wrongDraw > 0, "a draw that leaves the state as it left it is rejected (" +
+														  std::to_string( dirty.wrongInit ) + " after InitGL, " +
+														  std::to_string( dirty.wrongDraw ) + " over 90 draws)" );
+	}
+	return failures == 0 ? 0 : 1;
+}
+
+//---------------------------------------------------------------------------
 // --bench
 //---------------------------------------------------------------------------
 int runBench()
@@ -3465,6 +4260,7 @@ struct RunOptions
 	std::string wavPath, spectrumPath, scriptPath, outPath;
 	std::vector< std::pair< std::string, std::string > > sets;
 	bool                                                 pipe = false;
+	int                                                  repeat = 1;///< draws per instant, at one host time
 };
 
 /// Everything --out and --pipe share: the plugin set up, the audio source
@@ -3491,11 +4287,21 @@ struct Session
 		fps        = o.fps;
 		hostBpm    = o.hostBpm;
 		audioUntil = o.audioUntil;
-		if( !o.audio.empty() )
+		if( o.audio == "house" )
+		{
+			// The release video's groove rendered as audio, through the FFT
+			// like a --wav: attacks smeared over frames as music's are, which
+			// the one-frame bursts of the other presets never are.
+			const double seconds = ( o.frames > 0 ? o.frames / o.fps : 60.0 ) + 1.0;
+			wav     = Groove::render( Groove::House, o.audioBpm > 0.0 ? o.audioBpm : 124.0, seconds );
+			haveWav = true;
+			plugin.SetSampleRate( static_cast< unsigned int >( wav.rate ) );
+		}
+		else if( !o.audio.empty() )
 		{
 			if( !Synth::parse( o.audio, synth ) )
 			{
-				error = "unknown --audio preset '" + o.audio + "' (silence, noise, tone[:bin], metronome, beats, sweep)";
+				error = "unknown --audio preset '" + o.audio + "' (silence, noise, tone[:bin], metronome, beats, sweep, house)";
 				return false;
 			}
 			synth.fps = o.fps;
@@ -3622,7 +4428,7 @@ int runOut( const RunOptions& o )
 	for( int f = 0; f < std::max( 1, o.frames ); ++f )
 	{
 		s.perFrame( f );
-		img = gl.frame( f / o.fps );
+		img = gl.frame( f / o.fps, o.repeat );
 	}
 	if( !writePng( o.outPath, o.width, o.height, img.px ) )
 	{
@@ -3664,7 +4470,7 @@ int runPipe( const RunOptions& o )
 		for( int f = 0; frames <= 0 || f < frames; ++f )
 		{
 			s.perFrame( f );
-			const Image img     = gl.frame( f / o.fps );
+			const Image img     = gl.frame( f / o.fps, o.repeat );
 			size_t      written = 0;
 			while( written < bytes )
 			{
@@ -3694,6 +4500,8 @@ int main( int argc, char** argv )
 		{ "--ring", runRing },     { "--detected", runDetected }, { "--names", runNames }, { "--list", runList },
 		{ "--groove", runGroove }, { "--send", runSend },     { "--osc", runOsc },         { "--follow", runFollow },
 		{ "--font", runFont },     { "--grid", runGrid },         { "--bench", runBench },
+		{ "--redraw", runRedraw }, { "--hostclock", runHostClock }, { "--glstate", runGLState },
+		{ "--diag", runDiag },
 	};
 
 	std::string tempoWav;
@@ -3729,6 +4537,8 @@ int main( int argc, char** argv )
 			o.fps = std::atof( argv[ ++a ] );
 		else if( arg == "--pipe" )
 			o.pipe = true;
+		else if( arg == "--repeat" && a + 1 < argc )
+			o.repeat = std::max( 1, std::atoi( argv[ ++a ] ) );
 		else if( arg == "--audio" && a + 1 < argc )
 			o.audio = argv[ ++a ];
 		else if( arg == "--audio-bpm" && a + 1 < argc )
@@ -3773,12 +4583,14 @@ int main( int argc, char** argv )
 
 	std::printf( "usage: pntest --timing | --onset | --prime | --pitch | --ring | --detected | --groove\n"
 				 "              --send | --follow | --osc | --names | --list | --font | --grid | --bench\n"
+				 "              --redraw | --hostclock | --diag | --glstate\n"
 				 "       pntest --tempo-wav f.wav [--truth BPM] [--from S] [--fps N] [--legacy]\n"
 				 "       pntest --out f.png [--size WxH] [--frames N] [--fps N] [--audio PRESET]\n"
 				 "              [--audio-bpm N] [--audio-until S] [--host-bpm N] [--set Name=value ...]\n"
 				 "       pntest --pipe [--size WxH | --width W --height H] [--fps N] [--frames N]\n"
 				 "              [--audio PRESET | --wav f.wav | --spectrum bins.txt] [--host-bpm N]\n"
 				 "              [--script cues.txt] [--set Name=value ...]   raw RGBA on stdout\n"
-				 "       PRESET: silence | noise | tone[:bin] | metronome | beats | sweep (--audio-bpm sets their tempo)\n" );
+				 "              [--repeat N]   each instant drawn N times at one host time, as Resolume draws it\n"
+				 "       PRESET: silence | noise | tone[:bin] | metronome | beats | sweep | house (--audio-bpm sets their tempo)\n" );
 	return 2;
 }

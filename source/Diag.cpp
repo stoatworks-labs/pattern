@@ -8,6 +8,8 @@
 
 #if defined( _WIN32 )
 	#include <windows.h>
+#else
+	#include <sys/stat.h>
 #endif
 
 namespace pattern::diag
@@ -73,8 +75,14 @@ void createDirectories( const std::string& path )
 	}
 	CreateDirectoryA( path.c_str(), nullptr );
 #else
-	std::string command = "mkdir -p '" + path + "'";
-	(void)std::system( command.c_str() );
+	// mkdir(2) one level at a time, not `std::system( "mkdir -p '...'" )`:
+	// that forked a shell from inside the host on its GL thread (milliseconds,
+	// at the first InitGL) and a quote in the path -- a home folder named
+	// o'brien -- ended the shell's string early, so the folder was never made
+	// and nothing was ever logged. An existing level is not an error.
+	for( size_t at = 1; at <= path.size(); ++at )
+		if( at == path.size() || path[ at ] == '/' )
+			(void)::mkdir( path.substr( 0, at ).c_str(), 0755 );
 #endif
 }
 

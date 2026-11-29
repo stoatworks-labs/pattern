@@ -1,0 +1,106 @@
+{
+  "SW Pattern": {
+    "kind": "source",
+    "uid": "PN01",
+    "keep": [
+      "Tempo Source",
+      "BPM",
+      "Bin Law",
+      "Bin Value",
+      "Audio",
+      "Scale",
+      "Send Tempo",
+      "OSC Port",
+      "Default BPM",
+      "When Lost",
+      "Hide Screen"
+    ],
+    "presets": [
+      {
+        "name": "Green Phosphor 8",
+        "params": {
+          "Theme": "Green",
+          "Channels": "8",
+          "Rows": "64",
+          "Rows Visible": 25,
+          "Show VU": true,
+          "Show Effects": false,
+          "Speed": 6,
+          "Swing": 0.0,
+          "Keep Notes": false,
+          "Sensitivity": 0.5,
+          "Band Split": 0.4,
+          "Fold Octaves": true
+        }
+      },
+      {
+        "name": "Blue Half-Time",
+        "params": {
+          "Theme": "Blue",
+          "Channels": "4",
+          "Rows": "32",
+          "Rows Visible": 31,
+          "Show VU": true,
+          "Show Effects": true,
+          "Speed": 12,
+          "Swing": 0.0,
+          "Keep Notes": false,
+          "Sensitivity": 0.5,
+          "Band Split": 0.4,
+          "Fold Octaves": true
+        }
+      },
+      {
+        "name": "Full Pattern",
+        "params": {
+          "Theme": "Grey",
+          "Channels": "8",
+          "Rows": "64",
+          "Rows Visible": 33,
+          "Show VU": false,
+          "Show Effects": true,
+          "Speed": 6,
+          "Swing": 0.0,
+          "Keep Notes": true,
+          "Sensitivity": 0.65,
+          "Band Split": 0.4,
+          "Fold Octaves": true
+        }
+      },
+      {
+        "name": "Swung Groove",
+        "params": {
+          "Theme": "Grey",
+          "Channels": "4",
+          "Rows": "64",
+          "Rows Visible": 17,
+          "Show VU": true,
+          "Show Effects": true,
+          "Speed": 6,
+          "Swing": 0.667,
+          "Keep Notes": false,
+          "Sensitivity": 0.5,
+          "Band Split": 0.4,
+          "Fold Octaves": true
+        }
+      },
+      {
+        "name": "Sparse Hits",
+        "params": {
+          "Theme": "Blue",
+          "Channels": "4",
+          "Rows": "32",
+          "Rows Visible": 17,
+          "Show VU": true,
+          "Show Effects": false,
+          "Speed": 12,
+          "Swing": 0.0,
+          "Keep Notes": false,
+          "Sensitivity": 0.25,
+          "Band Split": 0.2,
+          "Fold Octaves": true
+        }
+      }
+    ]
+  }
+}

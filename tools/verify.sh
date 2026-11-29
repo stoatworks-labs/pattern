@@ -24,9 +24,19 @@
 #                 change of music (--follow), and the exact bytes through a
 #                 real socket on 127.0.0.1, never Resolume's port 7000 -- all
 #                 measured on the plugin's published state with NO GL
-#                 context anywhere near them, each with its negative control
+#                 context anywhere near them, each with its negative control;
+#                 and the host's habits: each instant drawn three times
+#                 (--redraw), the clock as Resolume drives it, milliseconds
+#                 and the unit measured (--hostclock), a constructor that
+#                 takes microseconds and a log folder made without a shell
+#                 (--diag)
 #   grid          and the one check that does read pixels: every glyph on the
 #                 whole-pixel grid at every Scale, at 640x360 and 320x180
+#   glstate       a host's GL state comes back as it was handed over, and
+#                 none of it -- a scissor box, culling, an unpack buffer --
+#                 reaches the picture
+#   repeat draws  every frame of a take drawn once and drawn three times at
+#                 one host time, through ProcessOpenGL, byte for byte
 #   pipe          the fleet's --pipe frame format writes whole frames, and a
 #                 reader that hangs up gets exit 1, not SIGPIPE's silent 141
 #   sweep         does every control change the picture, at two rasters
@@ -203,7 +213,7 @@ PNTEST="$BUILD/pntest"
 # The tracker. None of these opens a GL context.
 #---------------------------------------------------------------------------
 step "tracker (no GL)"
-for t in timing onset prime pitch ring detected groove send follow osc names font; do
+for t in timing onset prime pitch ring detected groove send follow osc names font redraw hostclock diag; do
 	log="/tmp/pattern-$t.log"
 	if "$PNTEST" "--$t" >"$log" 2>&1; then
 		pass "pntest --$t"
@@ -246,6 +256,41 @@ else
 	fail "PNTEST_RENDERER=software pntest --grid -- see /tmp/pattern-grid-sw.log"
 	grep -E "FAIL" /tmp/pattern-grid-sw.log | head -8
 fi
+
+step "glstate"
+for renderer in "" software; do
+	if PNTEST_RENDERER=$renderer "$PNTEST" --glstate >/tmp/pattern-glstate$renderer.log 2>&1; then
+		pass "the host's GL state comes back as it was, and none of it reaches the picture${renderer:+ (software renderer)}"
+	else
+		fail "PNTEST_RENDERER=$renderer pntest --glstate -- see /tmp/pattern-glstate$renderer.log"
+		grep -E "FAIL" /tmp/pattern-glstate$renderer.log | head -6
+	fi
+done
+
+#---------------------------------------------------------------------------
+# Repeat draws, through ProcessOpenGL. Resolume draws each instant two or
+# more times (preview, output, thumbnails) with SetTime restating the time;
+# every frame of a 900-frame take drawn three times must be the take drawn
+# once, byte for byte. The release video's groove rendered as audio (the
+# synthetic presets are one-frame bursts, which hide it): at the host's tempo
+# at 50 fps with eight channels, and with Tempo Source Detected at 60 fps.
+# 560x200 holds the whole eight-channel screen at Scale 1; a smaller raster
+# crops it to a window that can miss the very notes in question.
+#---------------------------------------------------------------------------
+step "repeat draws"
+repeat_draws() {
+	local label="$1" once thrice
+	shift
+	once=$("$PNTEST" --pipe --size 560x200 --frames 900 --audio house "$@" --repeat 1 2>/dev/null | shasum | cut -d' ' -f1)
+	thrice=$("$PNTEST" --pipe --size 560x200 --frames 900 --audio house "$@" --repeat 3 2>/dev/null | shasum | cut -d' ' -f1)
+	if [ -n "$once" ] && [ "$once" = "$thrice" ]; then
+		pass "$label: 900 frames drawn three times per instant are the frames drawn once, byte for byte"
+	else
+		fail "$label: 900 frames drawn three times per instant ($thrice) differ from drawn once ($once)"
+	fi
+}
+repeat_draws "host tempo 124, 50 fps, 8 channels" --host-bpm 124 --fps 50 --set "Channels=1"
+repeat_draws "Tempo Source Detected, 60 fps" --set "Tempo Source=1"
 
 #---------------------------------------------------------------------------
 # The pipe. Whole frames, and the right exit status when the reader goes.
@@ -340,6 +385,22 @@ fi
 
 step "bench"
 "$PNTEST" --bench 2>/dev/null | sed 's/^/   /'
+
+# ---------------------------------------------------------------------------
+# Arena presets: the XML compiled into the plugin (presets/arena/**.xml) must be
+# what presets/arena.json says, built by the fleet kit in
+# stoatworks-backend/resolume-presets. The kit lives outside this repo, so a
+# machine without the backend checkout skips the check.
+# ---------------------------------------------------------------------------
+step "Arena presets"
+KIT="${ARENA_PRESETS_KIT:-$HOME/Projects/infrastructure/stoatworks-backend/resolume-presets/arena_presets.py}"
+if [[ ! -f "$KIT" ]]; then
+	printf '   skipped: no kit at %s -- presets/arena/**.xml is UNCHECKED\n' "$KIT"
+elif python3 "$KIT" build . --check >/dev/null 2>&1; then
+	pass "presets/arena/**.xml agrees with presets/arena.json"
+else
+	fail "presets/arena/**.xml is stale: run $KIT build ."
+fi
 
 printf '\n'
 if [ "$failures" -eq 0 ]; then

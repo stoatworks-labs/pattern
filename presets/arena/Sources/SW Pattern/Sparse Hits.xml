@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<Preset name="Sparse Hits" uniqueId="PN01" className="SW Pattern">
+  <versionInfo name="Resolume Arena" majorVersion="7" minorVersion="29" microVersion="0" revision="33052"/>
+  <VideoSource storage="0" name="VideoSource" type="GeneratorVideoSource">
+    <RenderPass name="SW Pattern" type="FFGLGenerator" uniqueTypeId="PN01" uniqueId="3370842838577" baseType="Generator">
+      <Params name="Params">
+        <ParamRange name="Speed" T="DOUBLE" default="6" value="12">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Swing" T="DOUBLE" default="0" value="0">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamChoice name="Rows" T="FLOAT" default="0" value="1" storeChoices="0"/>
+        <Param name="Keep Notes" T="BOOL" default="0" value="0"/>
+        <ParamChoice name="Channels" T="FLOAT" default="0" value="0" storeChoices="0"/>
+        <ParamRange name="Sensitivity" T="DOUBLE" default="0.5" value="0.25">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Band Split" T="DOUBLE" default="0.4000000059604645" value="0.2">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <Param name="Fold Octaves" T="BOOL" default="1" value="1"/>
+        <ParamChoice name="Theme" T="FLOAT" default="0" value="1" storeChoices="0"/>
+        <ParamRange name="Rows Visible" T="DOUBLE" default="17" value="17">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <Param name="Show VU" T="BOOL" default="1" value="1"/>
+        <Param name="Show Effects" T="BOOL" default="1" value="0"/>
+      </Params>
+      <FFGLPlugin name="FFGLPlugin" uniqueId="PN01"/>
+    </RenderPass>
+  </VideoSource>
+</Preset>

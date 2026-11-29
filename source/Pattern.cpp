@@ -1,5 +1,7 @@
 #include "Pattern.h"
 
+#include "ArenaPresets.h"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -38,6 +40,18 @@ int ToOption( float v, int count )
 bool Bool( float v )
 {
 	return v > 0.5f;
+}
+} // namespace
+
+namespace
+{
+// The preset installer logs once, from the first constructor in Resolume, which
+// can come before InitGL has opened the log: open it here (idempotent, and
+// mkdir(2) rather than a shell) rather than lose the line.
+void presetLog( const std::string& message )
+{
+	pattern::diag::init();
+	pattern::diag::info( message );
 }
 } // namespace
 
@@ -139,6 +153,10 @@ PatternPlugin::PatternPlugin()
 	group( PT_SEND_TEMPO, PT_HIDE_SCREEN, "Tempo Out" );
 
 	mTracker.SetSettings( CurrentSettings() );
+
+	// Resolume's own preset menu: write the bundled presets into its preset
+	// folder before Arena reads it. Once per process; nothing outside Resolume.
+	stoatworks::arena_presets::installBundled( &presetLog );
 }
 
 FFResult PatternPlugin::InitGL( const FFGLViewportStruct* vp )
@@ -414,6 +432,24 @@ double PatternPlugin::TickClock()
 	return mClock.Seconds();
 }
 
+bool PatternPlugin::AdvanceUnlessRepeat( double hostSeconds )
+{
+	// In host units until the unit is decided: a repeat restates the time
+	// exactly, and a real frame moves it by far more than kRepeatSeconds in
+	// either unit.
+	if( !debugNoRepeatGuard && mHostTimeSeen && mAdvancedHostTime >= 0.0 )
+	{
+		const double unit  = mClock.Scale() != 0.0 ? mClock.Scale() : 1.0;
+		const double moved = ( mHostTime - mAdvancedHostTime ) * unit;
+		if( moved >= 0.0 && moved < kRepeatSeconds && ++mRepeatRun <= kMaxRepeats )
+			return false;
+	}
+	mRepeatRun        = 0;
+	mAdvancedHostTime = mHostTimeSeen ? mHostTime : -1.0;
+	Advance( hostSeconds );
+	return true;
+}
+
 void PatternPlugin::Advance( double hostSeconds )
 {
 	mTracker.SetSettings( CurrentSettings() );
@@ -445,7 +481,17 @@ FFResult PatternPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	if( width <= 0 || height <= 0 )
 		return FF_SUCCESS;
 
-	Advance( seconds );
+	// Resolume draws each instant two or more times -- preview, output,
+	// thumbnails -- restating the same SetTime. Stepping the tracker on each
+	// was harmless for the VU and the floors (functions of time) but not for
+	// two things: the repeat read no change since the draw before it and
+	// became the frame the onset detector's rising-edge test compared the
+	// next one with (a sound whose flux stays up past the 50 ms refractory --
+	// an attack the FFT's window smears over three 50 fps frames -- fired
+	// again, or early), and a tempo the detector published on the first draw
+	// re-anchored the row clock on the second, a frame early, so notes
+	// landed a row away. A repeat now advances nothing (`pntest --redraw`).
+	AdvanceUnlessRepeat( seconds );
 
 	// Tempo Out runs on the real clock, not the host's: a looping clip sends
 	// the host's time backwards, and "one send a second" must not.

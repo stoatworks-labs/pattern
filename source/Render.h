@@ -13,8 +13,9 @@
 	92 x 41 cells) with `glTexSubImage2D`, reallocated only when the cell
 	grid changes shape. The font texture is uploaded once. Every `ffglex::
 	Scoped*` binding clears to 0 on exit rather than restoring, so nothing
-	here uses them; what this touches is put back by hand at the end of
-	`Draw`.
+	here uses them: `InitGL`, `Draw` and `Clear` each hold a `HostGLState`
+	(GLState.h), which saves what they touch and puts back what the host
+	had, not zero.
 
 	A source owns the layer's buffer, so the picture is written, not blended:
 	the theme's background is opaque and covers the whole output.
@@ -50,6 +51,10 @@ public:
 	void Clear( int width, int height, GLuint hostFBO );
 
 	const std::string& Note() const { return mNote; }
+
+	/// The --glstate negative control: the host's state is left as the draw
+	/// left it. Never set in the plugin.
+	bool debugLeakGLState = false;
 
 private:
 	ffglex::FFGLShader mProgram;
