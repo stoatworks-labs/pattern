@@ -335,7 +335,8 @@ What I've verified by measurement on this Mac (Apple Silicon, macOS 26.4), with
   v0.2.1's code InitGL failed outright under such a state, and the check found
   990 things left changed over 90 draws and 689,305 bytes of the picture off.
 - **The log** *(v0.2.2)*, `--diag`: the first constructor in the process takes
-  0.049 ms and touches no disk, and the log folder is made at InitGL without a
+  0.049 ms and touches no disk in the harness (inside Resolume the first one also
+  installs the bundled presets), and the log folder is made at InitGL without a
   shell, three levels deep, through a path with a quote in it. v0.2.1's shell
   `mkdir -p` doesn't make that folder at all.
 - **The Arena presets** *(v0.2.2)*: the preset XML compiled in is what
