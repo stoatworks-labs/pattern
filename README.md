@@ -14,7 +14,7 @@
 > registers and draws under the fleet's oxbow host. **In Resolume on macOS it's only been
 > driven through Arena's REST API**: v0.2.2 loads in Arena 7.29, and its five presets are
 > listed, recalled exactly and drawn there as stills, never watched moving. v0.2.2 on Windows:
-> WINDOWS_PENDING. No real audio has reached it in a host of mine. The full rundown, including
+> Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 5 presets exactly; the gate passed 9 checks and failed none (2 skipped). No real audio has reached it in a host of mine. The full rundown, including
 > what filming the release video turned up, is in the Status section below.
 
 A tracker's pattern editor for Resolume Arena and Avenue, where nobody types the notes in: the
@@ -382,7 +382,7 @@ What isn't verified yet:
   audio-driven controls weren't exercised there. Of the other nine, eight moved
   the picture, the Manual BPM among them (v0.1.0's run couldn't show it), and
   When Lost was inconclusive on the gate's still. v0.2.2 on Windows:
-  WINDOWS_PENDING.
+  Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 5 presets exactly; the gate passed 9 checks and failed none (2 skipped).
 - No Preset control (the five presets are only in Resolume's own menu) and no
   OpenFX port. There's a [user
   guide](https://stoatworks-labs.com/software/pattern/guide/) and a [browser

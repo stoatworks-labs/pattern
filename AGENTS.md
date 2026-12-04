@@ -17,7 +17,7 @@ stops it from sending nothing (see "Tempo Out, v0.2.1"). **v0.2.2** adds five
 Arena-native presets (see "Arena-native presets") and the fixes under
 "Resolume's habits, found for v0.2.2" in the traps. On macOS Resolume has only
 driven it through its REST API (v0.2.2's presets, in Arena 7.29); v0.2.2 on
-Windows: WINDOWS_PENDING.
+Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 5 presets exactly; the gate passed 9 checks and failed none (2 skipped).
 
 `CLAUDE.md` is the command reference. This file is the *why*: the idea, every
 number in the harness and where its tolerance comes from, the negative
@@ -726,7 +726,7 @@ CPU; the screen texture is re-uploaded every frame (at most 92 x 41 cells).
   still), clean log, Arena alive; the 12 audio-driven controls SKIP for want
   of a sound device. That was v0.1.0; the v0.2.1 code passed the same gate with
   28 controls on 2026-10-12 (the README's Status has it). v0.2.2 on Windows:
-  WINDOWS_PENDING.
+  Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 5 presets exactly; the gate passed 9 checks and failed none (2 skipped).
 - **The 64 bins.** Layout, value law and sample rate are the operator's
   switches and the host's `SetSampleRate`, not measurements. An hour in Arena
   with a signal generator would settle all three for the whole fleet.

@@ -58,7 +58,7 @@ blue row is the cursor.*
 > nothing about a GPU. That box has no sound device, so its 12 audio-driven controls weren't
 > exercised there. Of the other nine, eight moved the picture, the Manual BPM among them (it
 > changes three digits in the header, which v0.1.0's run couldn't show), and When Lost was
-> inconclusive on the gate's still picture. v0.2.2 on Windows: WINDOWS_PENDING. Try it on a
+> inconclusive on the gate's still picture. v0.2.2 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 5 presets exactly; the gate passed 9 checks and failed none (2 skipped). Try it on a
 > spare layer before you put it in a show.
 >
 > **Tempo Out is new in v0.2.0 and unverified in a host.** What it sends was measured
@@ -640,7 +640,7 @@ wasn't, and nothing was logged), and making it no longer starts a shell inside R
 - **In Resolume, only driven through Arena's REST API.** On macOS, v0.2.2 loads in Arena 7.29
   and its five presets are listed, recalled exactly and drawn as stills; nobody has watched it
   moving in Arena's window, and how its controls read in the inspector is untested. The v0.2.2
-  fixes are proven by the harness, not in Resolume. v0.2.2 on Windows: WINDOWS_PENDING.
+  fixes are proven by the harness, not in Resolume. v0.2.2 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 5 presets exactly; the gate passed 9 checks and failed none (2 skipped).
 - **No real audio has reached it in a host of mine.** How Resolume lays out its 64 bins, whether they're magnitudes or powers, and what sample rate
   stands behind them are assumptions with switches (Bin Law, Bin Value) and the host's own
   sample-rate call, 44.1 kHz when it never comes. The onset thresholds were set on synthetic

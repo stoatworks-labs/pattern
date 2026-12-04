@@ -215,7 +215,7 @@ Every check carries its negative control and asserts that it fails.
   (`shots`), never watched moving. The repeat guard, the clock switch, `HostGLState` and the
   log folder are proven by the harness, not in Arena. No real audio has reached it in a
   host. The harness has run on this Mac's GPU and on CI's software renderer. v0.2.2 on
-  Windows: WINDOWS_PENDING.
+  Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 5 presets exactly; the gate passed 9 checks and failed none (2 skipped).
 - No phase lock to the host's `barPhase` (rate lock only).
 - A quiet band hears the leading edge of a sharp transient (AGENTS.md's traps,
   the user guide). The Detected tempo's octave error on grooves is fixed in
